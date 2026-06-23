@@ -35,3 +35,4 @@ Initialize Trellis for the Litefuse monorepo and replace the default bootstrap t
 
 - The bootstrap task remains as traceability for environment setup and spec completion.
 - A separate task tracks the existing Codex OTEL logs ingestion code change.
+- Local runtime verification found that first source dev startup needs `pnpm --filter worker run build` before `pnpm run dev` when `worker/dist` has been cleaned; this is documented in `docs/deployment.md`.

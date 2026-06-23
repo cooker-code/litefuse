@@ -30,10 +30,18 @@ docker compose up
 pnpm install
 cp .env.dev.example .env
 pnpm run infra:dev:up
+pnpm --filter @langfuse/shared run db:deploy
+pnpm --filter @langfuse/shared run doris:up
+pnpm run db:seed:examples
+pnpm --filter worker run build
 pnpm run dev
 ```
 
 `pnpm run infra:dev:up` 使用 `docker-compose.dev.yml`，只启动基础依赖：Postgres、Redis、MinIO、Doris FE/BE。web 和 worker 由本机 pnpm 进程启动。
+
+`pnpm --filter worker run build` 会生成 `worker/dist/features/tokenisation/usage.js`。首次启动或清理过 `worker/dist` 后如果跳过这一步，worker dev 进程可能会反复输出 `Cannot find module '../../../dist/features/tokenisation/usage.js'`，OTel 入库仍可能降级成功，但本地运行状态不干净。
+
+`pnpm --filter @langfuse/shared run doris:up` 需要本机可用 `mysql` 客户端。如果本机没有 mysql 客户端，可以安装 MySQL/MariaDB client，或在 Doris FE 容器内用 mysql 客户端执行 `packages/shared/doris/migrations/*.up.sql`，并写入 `schema_migrations`。
 
 也可以分开启动：
 
