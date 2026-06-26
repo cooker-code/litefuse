@@ -59,35 +59,35 @@ describe("formatDataForDoris", () => {
       expect(result[0].tags).toEqual(["a", "b"]);
     });
 
-    it("should convert Date objects to ISO string", () => {
+    it("should convert Date objects to Doris DateTime string", () => {
       const date = new Date("2024-01-15T10:30:00.000Z");
       const result = formatDataForDoris([{ created_at: date }]);
-      expect(result[0].created_at).toBe("2024-01-15T10:30:00.000Z");
+      expect(result[0].created_at).toBe("2024-01-15 10:30:00.000");
     });
 
-    it("should convert timestamp fields from number to ISO string", () => {
+    it("should convert timestamp fields from number to Doris DateTime string", () => {
       const ts = new Date("2024-06-15T12:00:00.000Z").getTime();
       const result = formatDataForDoris([{ timestamp: ts }]);
-      expect(result[0].timestamp).toBe("2024-06-15T12:00:00.000Z");
+      expect(result[0].timestamp).toBe("2024-06-15 12:00:00.000");
     });
 
-    it("should convert timestamp fields from string to ISO string", () => {
+    it("should convert timestamp fields from string to Doris DateTime string", () => {
       const result = formatDataForDoris([
         { start_time: "2024-06-15T12:00:00.000Z" },
       ]);
-      expect(result[0].start_time).toBe("2024-06-15T12:00:00.000Z");
+      expect(result[0].start_time).toBe("2024-06-15 12:00:00.000");
     });
 
-    it("should convert dataset_run_created_at from number epoch to ISO string", () => {
+    it("should convert dataset_run_created_at from number epoch to Doris DateTime string", () => {
       const ts = new Date("2024-06-15T12:00:00.000Z").getTime();
       const result = formatDataForDoris([{ dataset_run_created_at: ts }]);
-      expect(result[0].dataset_run_created_at).toBe("2024-06-15T12:00:00.000Z");
+      expect(result[0].dataset_run_created_at).toBe("2024-06-15 12:00:00.000");
     });
 
-    it("should convert dataset_item_version from number epoch to ISO string", () => {
+    it("should convert dataset_item_version from number epoch to Doris DateTime string", () => {
       const ts = new Date("2024-06-15T12:00:00.000Z").getTime();
       const result = formatDataForDoris([{ dataset_item_version: ts }]);
-      expect(result[0].dataset_item_version).toBe("2024-06-15T12:00:00.000Z");
+      expect(result[0].dataset_item_version).toBe("2024-06-15 12:00:00.000");
     });
 
     it("should leave null values as null", () => {
@@ -113,12 +113,10 @@ describe("formatDataForDoris", () => {
         "traces",
       );
       expect((result[0] as any).timestamp_date).toBeDefined();
-      expect((result[0] as any).timestamp_date).toBe(
-        "2024-06-15T12:00:00.000Z",
-      );
+      expect((result[0] as any).timestamp_date).toBe("2024-06-15");
     });
 
-    it("should not overwrite existing timestamp_date", () => {
+    it("should normalize existing timestamp_date", () => {
       const result = formatDataForDoris(
         [
           {
@@ -128,9 +126,7 @@ describe("formatDataForDoris", () => {
         ],
         "traces",
       );
-      expect((result[0] as any).timestamp_date).toBe(
-        "2024-06-14T00:00:00.000Z",
-      );
+      expect((result[0] as any).timestamp_date).toBe("2024-06-14");
     });
 
     it("should not generate date field when timestamp is null", () => {
@@ -146,6 +142,7 @@ describe("formatDataForDoris", () => {
         "observations",
       );
       expect((result[0] as any).start_time_date).toBeDefined();
+      expect((result[0] as any).start_time_date).toBe("2024-06-15");
     });
   });
 
@@ -156,6 +153,17 @@ describe("formatDataForDoris", () => {
         "scores",
       );
       expect((result[0] as any).timestamp_date).toBeDefined();
+      expect((result[0] as any).timestamp_date).toBe("2024-06-15");
+    });
+  });
+
+  describe("date field generation for events_full table", () => {
+    it("should generate start_time_date as a Doris Date string", () => {
+      const result = formatDataForDoris(
+        [{ start_time: "2024-06-15T12:00:00.000Z" }],
+        "events_full",
+      );
+      expect((result[0] as any).start_time_date).toBe("2024-06-15");
     });
   });
 
@@ -172,6 +180,8 @@ describe("formatDataForDoris", () => {
       );
       expect((result[0] as any).timestamp_date).toBeDefined();
       expect((result[0] as any).start_time_date).toBeDefined();
+      expect((result[0] as any).timestamp_date).toBe("2024-06-15");
+      expect((result[0] as any).start_time_date).toBe("2024-06-16");
     });
 
     it("should try both date fields when no table name provided", () => {
@@ -179,6 +189,7 @@ describe("formatDataForDoris", () => {
         { timestamp: "2024-06-15T12:00:00.000Z" },
       ]);
       expect((result[0] as any).timestamp_date).toBeDefined();
+      expect((result[0] as any).timestamp_date).toBe("2024-06-15");
     });
   });
 
@@ -340,8 +351,8 @@ describe("formatDataForDoris", () => {
         "traces",
       );
       expect(result).toHaveLength(2);
-      expect((result[0] as any).timestamp_date).toBeDefined();
-      expect((result[1] as any).timestamp_date).toBeDefined();
+      expect((result[0] as any).timestamp_date).toBe("2024-01-01");
+      expect((result[1] as any).timestamp_date).toBe("2024-02-01");
     });
   });
 });

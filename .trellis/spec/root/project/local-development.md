@@ -25,11 +25,12 @@ docker compose up
 ```bash
 pnpm install
 cp .env.dev.example .env
-pnpm run infra:dev:up
 pnpm run dev
 ```
 
-`pnpm run infra:dev:up` 使用 `docker-compose.dev.yml`，只启动依赖服务：Postgres、Redis、MinIO、Doris FE/BE。`web` 和 `worker` 必须由本机 pnpm 进程启动：
+当前默认依赖不再跑本地 Docker 容器，而是连接 Rush 虚拟机
+`10.128.9.197` 上的 Postgres、Redis、MinIO、Doris。`web` 和 `worker`
+必须由本机 pnpm 进程启动：
 
 ```bash
 pnpm run dev:web
@@ -41,6 +42,25 @@ pnpm run dev:worker
 ```bash
 pnpm run dev
 ```
+
+`.env` 中的本地开发连接应指向：
+
+- Postgres：`10.128.9.197:5432`，`DATABASE_URL` / `DIRECT_URL`。
+- Redis：`10.128.9.197:6379`，`REDIS_HOST` / `REDIS_PORT` / `REDIS_AUTH`。
+- MinIO：`http://10.128.9.197:9000`，所有 `LITEFUSE_S3_*_ENDPOINT`。
+- Doris：`http://10.128.9.197:8040`，`DORIS_FE_HTTP_URL`。
+
+Rush 运维入口：
+
+```bash
+ssh -p 9999 root@10.128.9.197
+ssh -p 9999 root@10.128.9.197 '/opt/litefuse-dev-infra/start.sh'
+```
+
+该环境没有可用 `systemd`，`/etc/supervisor/conf.d` 只读；Postgres、Redis、
+MinIO 由 `/opt/litefuse-dev-infra/start.sh` 用 `nohup` 进程拉起。本地
+Postgres、Redis、MinIO、Doris 容器默认保持停止状态，只有显式要切回本地依赖
+时才运行 `pnpm run infra:dev:up`。
 
 ## Why Not Run Docker Web/Worker During Local Dev
 
@@ -56,11 +76,17 @@ pnpm run dev
 
 ```bash
 docker compose down
-pnpm run infra:dev:up
+ssh -p 9999 root@10.128.9.197 '/opt/litefuse-dev-infra/start.sh'
 pnpm run dev
 ```
 
-从本地源码开发切到完整 Docker：
+从默认 Rush 依赖切回本地 Docker 依赖：
+
+```bash
+pnpm run infra:dev:up
+```
+
+从本地源码开发切到完整 Docker 自托管：
 
 ```bash
 pnpm run infra:dev:down

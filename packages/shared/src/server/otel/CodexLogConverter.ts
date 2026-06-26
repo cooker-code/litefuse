@@ -31,8 +31,34 @@ export type OtelLogsToCodexPromptSpansResult = {
   converted: number;
 };
 
+export type OtelLogsToPromptSpansResult = OtelLogsToCodexPromptSpansResult;
+
 const CODEX_USER_PROMPT_EVENT_NAME = "codex.user_prompt";
+const CLAUDE_CODE_SERVICE_NAMES = new Set(["claude-code", "claude_code"]);
+const CLAUDE_CODE_USER_PROMPT_EVENT_NAME = "claude_code.user_prompt";
 const FALLBACK_SERVICE_NAME = "codex_logs";
+
+type PromptLogHandlerContext = {
+  resourceAttributes: Record<string, unknown>;
+  logAttributes: Record<string, unknown>;
+};
+
+type PromptLogHandler = {
+  source: string;
+  spanName: string;
+  scopeName: string;
+  fallbackServiceName: string;
+  matches: (context: PromptLogHandlerContext) => boolean;
+  conversationId: (context: PromptLogHandlerContext) => string | undefined;
+  modelName: (context: PromptLogHandlerContext) => unknown;
+  metadataAttributes: (
+    context: PromptLogHandlerContext & {
+      conversationId?: string;
+      originalTraceId?: string;
+      originalSpanId?: string;
+    },
+  ) => Array<[string, unknown]>;
+};
 
 function convertAnyValueToPlainJavascript(value: OtelAnyValue): unknown {
   if (!value) return undefined;
@@ -77,6 +103,43 @@ function toStringValue(value: unknown): string | undefined {
   if (value === null || value === undefined) return undefined;
   if (typeof value === "string") return value;
   return JSON.stringify(value);
+}
+
+function parseOtelId(value: unknown, expectedHexLength: number): string | null {
+  if (value === null || value === undefined) return null;
+
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    const normalized = trimmed.toLowerCase();
+    if (
+      normalized.length === expectedHexLength &&
+      /^[0-9a-f]+$/.test(normalized)
+    ) {
+      return normalized;
+    }
+
+    if (/^[A-Za-z0-9+/]+={0,2}$/.test(trimmed) && trimmed.length % 4 === 0) {
+      const decoded = Buffer.from(trimmed, "base64");
+      if (decoded.length === expectedHexLength / 2) {
+        return decoded.toString("hex");
+      }
+    }
+
+    return null;
+  }
+
+  if (Array.isArray(value) || value instanceof Uint8Array) {
+    const decoded = Buffer.from(value);
+    return decoded.length === expectedHexLength / 2
+      ? decoded.toString("hex")
+      : null;
+  }
+
+  if (typeof value === "object" && "data" in value) {
+    return parseOtelId((value as { data?: unknown }).data, expectedHexLength);
+  }
+
+  return null;
 }
 
 function asOtelStringAttribute(
@@ -134,11 +197,12 @@ function buildSyntheticIds(params: {
 
 function buildResourceAttributes(
   resourceAttributes: Record<string, unknown>,
+  fallbackServiceName = FALLBACK_SERVICE_NAME,
 ): OtelKeyValue[] {
   return [
     asOtelStringAttribute(
       "service.name",
-      resourceAttributes["service.name"] ?? FALLBACK_SERVICE_NAME,
+      resourceAttributes["service.name"] ?? fallbackServiceName,
     ),
     asOtelStringAttribute(
       "service.version",
@@ -163,16 +227,102 @@ function buildResourceAttributes(
   ].filter((attr): attr is OtelKeyValue => Boolean(attr));
 }
 
+function getServiceName(resourceAttributes: Record<string, unknown>): string {
+  return toStringValue(resourceAttributes["service.name"])?.toLowerCase() ?? "";
+}
+
+const promptLogHandlers: PromptLogHandler[] = [
+  {
+    source: "codex",
+    spanName: CODEX_USER_PROMPT_EVENT_NAME,
+    scopeName: "codex-otel-logs",
+    fallbackServiceName: "codex_logs",
+    matches: ({ logAttributes }) =>
+      logAttributes["event.name"] === CODEX_USER_PROMPT_EVENT_NAME,
+    conversationId: ({ logAttributes }) =>
+      toStringValue(logAttributes["conversation.id"]),
+    modelName: ({ logAttributes }) => logAttributes.model ?? logAttributes.slug,
+    metadataAttributes: ({
+      logAttributes,
+      conversationId,
+      originalTraceId,
+      originalSpanId,
+    }) => [
+      ["langfuse.trace.metadata.codex_conversation_id", conversationId],
+      [
+        "langfuse.trace.metadata.codex_prompt_length",
+        logAttributes.prompt_length,
+      ],
+      ["langfuse.trace.metadata.codex_log_trace_id", originalTraceId],
+      ["langfuse.trace.metadata.codex_log_span_id", originalSpanId],
+      [
+        "langfuse.trace.metadata.codex_event_timestamp",
+        logAttributes["event.timestamp"],
+      ],
+      ["langfuse.trace.metadata.codex_originator", logAttributes.originator],
+    ],
+  },
+  {
+    source: "claude_code",
+    spanName: CLAUDE_CODE_USER_PROMPT_EVENT_NAME,
+    scopeName: "claude-code-otel-logs",
+    fallbackServiceName: "claude-code",
+    matches: ({ resourceAttributes, logAttributes }) => {
+      const eventName = logAttributes["event.name"];
+      if (eventName === CLAUDE_CODE_USER_PROMPT_EVENT_NAME) return true;
+
+      return (
+        eventName === "user_prompt" &&
+        CLAUDE_CODE_SERVICE_NAMES.has(getServiceName(resourceAttributes))
+      );
+    },
+    conversationId: ({ resourceAttributes, logAttributes }) =>
+      toStringValue(
+        logAttributes["session.id"] ??
+          resourceAttributes["session.id"] ??
+          logAttributes["conversation.id"],
+      ),
+    modelName: ({ logAttributes }) =>
+      logAttributes.model ??
+      logAttributes["model.name"] ??
+      logAttributes["gen_ai.request.model"],
+    metadataAttributes: ({
+      logAttributes,
+      conversationId,
+      originalTraceId,
+      originalSpanId,
+    }) => [
+      ["langfuse.trace.metadata.claude_code_session_id", conversationId],
+      [
+        "langfuse.trace.metadata.claude_code_prompt_length",
+        logAttributes.prompt_length,
+      ],
+      ["langfuse.trace.metadata.claude_code_log_trace_id", originalTraceId],
+      ["langfuse.trace.metadata.claude_code_log_span_id", originalSpanId],
+      [
+        "langfuse.trace.metadata.claude_code_event_timestamp",
+        logAttributes["event.timestamp"],
+      ],
+    ],
+  },
+];
+
 function buildPromptSpan(params: {
   projectId: string;
   resourceAttributes: Record<string, unknown>;
   logRecord: OtelLogRecord;
   logAttributes: Record<string, unknown>;
-}): any | null {
-  const eventName = params.logAttributes["event.name"];
+}): { span: any; handler: PromptLogHandler } | null {
   const prompt = toStringValue(params.logAttributes.prompt);
+  const context: PromptLogHandlerContext = {
+    resourceAttributes: params.resourceAttributes,
+    logAttributes: params.logAttributes,
+  };
+  const handler = promptLogHandlers.find((candidate) =>
+    candidate.matches(context),
+  );
 
-  if (eventName !== CODEX_USER_PROMPT_EVENT_NAME || !prompt) {
+  if (!handler || !prompt) {
     return null;
   }
 
@@ -181,15 +331,20 @@ function buildPromptSpan(params: {
     toUnixNano(params.logRecord.timeUnixNano) ??
     toUnixNano(params.logRecord.observedTimeUnixNano) ??
     String(BigInt(Date.now()) * 1_000_000n);
-  const conversationId = toStringValue(params.logAttributes["conversation.id"]);
+  const conversationId = handler.conversationId(context);
   const ids = buildSyntheticIds({
     projectId: params.projectId,
     conversationId,
     timestamp,
     prompt,
   });
-  const originalTraceId = toStringValue(params.logRecord.traceId);
-  const originalSpanId = toStringValue(params.logRecord.spanId);
+  const originalTraceId =
+    parseOtelId(params.logRecord.traceId, 32) ??
+    toStringValue(params.logRecord.traceId);
+  const originalSpanId =
+    parseOtelId(params.logRecord.spanId, 16) ??
+    toStringValue(params.logRecord.spanId);
+  const shouldAttachToNativeTrace = Boolean(originalTraceId && originalSpanId);
   const environment =
     toStringValue(params.resourceAttributes["deployment.environment"]) ??
     toStringValue(params.resourceAttributes.env) ??
@@ -197,56 +352,49 @@ function buildPromptSpan(params: {
 
   const attributes = [
     asOtelStringAttribute("langfuse.observation.type", "generation"),
-    asOtelStringAttribute("langfuse.trace.name", CODEX_USER_PROMPT_EVENT_NAME),
+    asOtelStringAttribute("langfuse.trace.name", handler.spanName),
+    asOtelStringAttribute("langfuse.trace.input", prompt),
     asOtelStringAttribute("langfuse.observation.input", prompt),
     asOtelStringAttribute("langfuse.environment", environment),
     asOtelStringAttribute("session.id", conversationId),
     asOtelStringAttribute(
       "langfuse.observation.model.name",
-      params.logAttributes.model ?? params.logAttributes.slug,
+      handler.modelName(context),
     ),
     asOtelStringAttribute(
-      "langfuse.trace.metadata.codex_conversation_id",
-      conversationId,
+      "langfuse.trace.metadata.agent_source",
+      handler.source,
     ),
-    asOtelStringAttribute(
-      "langfuse.trace.metadata.codex_prompt_length",
-      params.logAttributes.prompt_length,
-    ),
-    asOtelStringAttribute(
-      "langfuse.trace.metadata.codex_log_trace_id",
-      originalTraceId,
-    ),
-    asOtelStringAttribute(
-      "langfuse.trace.metadata.codex_log_span_id",
-      originalSpanId,
-    ),
-    asOtelStringAttribute(
-      "langfuse.trace.metadata.codex_event_timestamp",
-      params.logAttributes["event.timestamp"],
-    ),
-    asOtelStringAttribute(
-      "langfuse.trace.metadata.codex_originator",
-      params.logAttributes.originator,
-    ),
+    ...handler
+      .metadataAttributes({
+        ...context,
+        conversationId,
+        originalTraceId,
+        originalSpanId,
+      })
+      .map(([key, value]) => asOtelStringAttribute(key, value)),
   ].filter((attr): attr is OtelKeyValue => Boolean(attr));
 
   return {
-    traceId: ids.traceId,
-    spanId: ids.spanId,
-    name: CODEX_USER_PROMPT_EVENT_NAME,
-    kind: 1,
-    startTimeUnixNano: timestamp,
-    endTimeUnixNano: timestamp,
-    attributes,
-    status: { code: 1 },
+    handler,
+    span: {
+      traceId: shouldAttachToNativeTrace ? originalTraceId : ids.traceId,
+      spanId: ids.spanId,
+      ...(shouldAttachToNativeTrace ? { parentSpanId: originalSpanId } : {}),
+      name: handler.spanName,
+      kind: 1,
+      startTimeUnixNano: timestamp,
+      endTimeUnixNano: timestamp,
+      attributes,
+      status: { code: 1 },
+    },
   };
 }
 
-export function convertOtelLogsToCodexPromptSpans(params: {
+export function convertOtelLogsToPromptSpans(params: {
   projectId: string;
   resourceLogs: OtelResourceLogs[];
-}): OtelLogsToCodexPromptSpansResult {
+}): OtelLogsToPromptSpansResult {
   const resourceSpans: any[] = [];
   let converted = 0;
 
@@ -258,37 +406,54 @@ export function convertOtelLogsToCodexPromptSpans(params: {
 
     for (const scopeLog of resourceLog.scopeLogs ?? []) {
       for (const logRecord of scopeLog.logRecords ?? []) {
-        const span = buildPromptSpan({
+        const convertedSpan = buildPromptSpan({
           projectId: params.projectId,
           resourceAttributes,
           logRecord,
           logAttributes: attributesToRecord(logRecord.attributes),
         });
-        if (span) {
-          spans.push(span);
+        if (convertedSpan) {
+          spans.push(convertedSpan);
           converted += 1;
         }
       }
     }
 
     if (spans.length > 0) {
+      const spansByScopeName = new Map<string, any[]>();
+      for (const { handler, span } of spans) {
+        const scopedSpans = spansByScopeName.get(handler.scopeName) ?? [];
+        scopedSpans.push(span);
+        spansByScopeName.set(handler.scopeName, scopedSpans);
+      }
+
       resourceSpans.push({
         resource: {
-          attributes: buildResourceAttributes(resourceAttributes),
+          attributes: buildResourceAttributes(
+            resourceAttributes,
+            spans[0].handler.fallbackServiceName,
+          ),
         },
-        scopeSpans: [
-          {
+        scopeSpans: Array.from(spansByScopeName.entries()).map(
+          ([scopeName, scopedSpans]) => ({
             scope: {
-              name: "codex-otel-logs",
+              name: scopeName,
               version: "1",
               attributes: [],
             },
-            spans,
-          },
-        ],
+            spans: scopedSpans,
+          }),
+        ),
       });
     }
   }
 
   return { resourceSpans, converted };
+}
+
+export function convertOtelLogsToCodexPromptSpans(params: {
+  projectId: string;
+  resourceLogs: OtelResourceLogs[];
+}): OtelLogsToCodexPromptSpansResult {
+  return convertOtelLogsToPromptSpans(params);
 }

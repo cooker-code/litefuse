@@ -4,7 +4,7 @@ import { withMiddlewares } from "@/src/features/public-api/server/withMiddleware
 import { createAuthedProjectAPIRoute } from "@/src/features/public-api/server/createAuthedProjectAPIRoute";
 import { $root } from "@/src/pages/api/public/otel/otlp-proto/generated/root";
 import {
-  convertOtelLogsToCodexPromptSpans,
+  convertOtelLogsToPromptSpans,
   logger,
   markProjectAsOtelUser,
   OtelIngestionProcessor,
@@ -95,7 +95,7 @@ export default withMiddlewares({
         return { error: "Failed to parse OTel Logs" };
       }
 
-      const { resourceSpans, converted } = convertOtelLogsToCodexPromptSpans({
+      const { resourceSpans, converted } = convertOtelLogsToPromptSpans({
         projectId: auth.scope.projectId,
         resourceLogs,
       });

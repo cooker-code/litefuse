@@ -16,6 +16,15 @@ Litefuse 是 pnpm/turbo monorepo。根目录只放全局脚本、部署编排和
 - `worker` -> `@langfuse/shared`
 - `@langfuse/shared` 不能 import `web` 或 `worker`
 
+## Trellis Traceability Gate
+
+所有项目改动必须先绑定 Trellis task，再编辑文件。范围包括代码、测试、文档、spec、配置、迁移、生成产物更新和流程规则调整。
+
+- 只读调查可以先做，用来判断边界；一旦要写文件，必须先创建或选择对应的 `.trellis/tasks/<task>/`。
+- task 中要保留需求、设计或实现说明、验证证据和遗留风险，便于之后审计和复盘。
+- 当前 task 如果和改动不匹配或范围过大，应新建更聚焦的 Trellis task，不能把改动塞进无关 task。
+- commit 和 PR 描述必须引用 Trellis task，并列出实际执行过的验证命令。
+
 ## Change Routing
 
 | 改动类型 | 主要位置 | 必读 spec |

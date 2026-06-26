@@ -13,6 +13,19 @@ Litefuse monorepo guidance for fast, safe code changes.
   the same PR.
 - If no material guidance changed, do not edit AGENTS files.
 
+## Trellis Task Traceability
+- All project changes must be backed by an active Trellis task before editing
+  files. This includes code, tests, docs, specs, configuration, migrations,
+  regenerated outputs, and workflow/process changes.
+- Read-only investigation may happen before selecting a task, but any write
+  must first create or select the relevant `.trellis/tasks/<task>/` entry.
+- Keep requirements, design or implementation notes, validation evidence, and
+  follow-up risks in the task artifacts so the change can be audited later.
+- If the available task is unrelated or too broad, create a focused Trellis task
+  instead of hiding the work under an inaccurate task.
+- Commits and PR descriptions must reference the Trellis task and list executed
+  verification commands.
+
 ## Project Structure & Module Organization
 ```text
 litefuse/
@@ -47,6 +60,44 @@ litefuse/
 - To try running build, always run `pnpm run build:check` and verify that it succeeds. This does not impact running web servers
 - If you have to rebuild all for testing, run: `pnpm run build`
 - Full reset/bootstrap (destructive): `pnpm run dx`
+
+## Local Development Dependencies
+- Default local source development uses remote dependencies on the Rush VM at
+  `10.128.9.197`, not local Docker containers.
+- SSH maintenance access: `ssh -p 9999 root@10.128.9.197`.
+- Remote service root: `/opt/litefuse-dev-infra`.
+- Restart remote dependencies with:
+  `ssh -p 9999 root@10.128.9.197 '/opt/litefuse-dev-infra/start.sh'`.
+- The Rush VM does not provide usable `systemd`, and
+  `/etc/supervisor/conf.d` is read-only in this environment. Postgres, Redis,
+  and MinIO are managed by the `start.sh` runbook using `nohup` processes.
+- Keep local Docker containers for Postgres, Redis, MinIO, and Doris stopped in
+  this mode. Do not run `pnpm run infra:dev:up` unless intentionally switching
+  back to local dependency containers.
+- Postgres:
+  - Host/port: `10.128.9.197:5432`.
+  - Database/user: `postgres` / `postgres`.
+  - App env: `DATABASE_URL` and `DIRECT_URL` point to
+    `postgresql://postgres:<password>@10.128.9.197:5432/postgres`.
+- Redis:
+  - Host/port: `10.128.9.197:6379`.
+  - App env: `REDIS_HOST=10.128.9.197`, `REDIS_PORT=6379`, password in
+    `REDIS_AUTH`.
+- MinIO / S3:
+  - API endpoint: `http://10.128.9.197:9000`.
+  - Console endpoint: `http://10.128.9.197:9001`.
+  - Bucket: `litefuse`.
+  - App env: all `LITEFUSE_S3_*_ENDPOINT` values point to
+    `http://10.128.9.197:9000`; access keys stay in `.env`.
+- Doris:
+  - Stream load / FE HTTP endpoint: `http://10.128.9.197:8040`.
+  - Query port: `9030`.
+  - App env: `DORIS_FE_HTTP_URL`, `DORIS_FE_QUERY_PORT`, `DORIS_DB`,
+    `DORIS_USER`, and `DORIS_PASSWORD`.
+  - JDBC/MySQL endpoint used for direct checks:
+    `jdbc:mysql://dx-pipe-doris-fe-test.zhenguanyu.com:9030/`.
+- Do not commit real passwords or access keys. Keep secrets in `.env` or the
+  remote `/opt/litefuse-dev-infra/.env`.
 
 Minimum verification matrix:
 | Change scope | Minimum verification |
@@ -111,7 +162,11 @@ Minimum verification matrix:
 ## Troubleshooting
 - Lint/typecheck failures: run `pnpm run lint` and `pnpm run tc`.
 - Schema/client drift: run `pnpm run db:generate`.
-- Local infra issues: run `pnpm run infra:dev:up`; use `pnpm run dx` only when destructive reset is intended.
+- Rush dependency issues: run
+  `ssh -p 9999 root@10.128.9.197 '/opt/litefuse-dev-infra/start.sh'`.
+- Local Docker dependency issues: use `pnpm run infra:dev:up` only after
+  intentionally switching back to local containers.
+- Use `pnpm run dx` only when destructive reset is intended.
 
 ## Git Notes
 - Do not use destructive git commands (for example `reset --hard`) unless explicitly requested.
