@@ -904,6 +904,9 @@ const parseTimestamp = (value: unknown): Date | null => {
   return null;
 };
 
+const formatDorisDateTime = (date: Date): string =>
+  date.toISOString().replace("T", " ").replace("Z", "");
+
 /**
  * Normalize field value for Doris compatibility
  */
@@ -914,14 +917,14 @@ const normalizeValue = (key: string, value: unknown): unknown => {
   // Handle arrays - empty arrays become null
   if (Array.isArray(value)) return value.length > 0 ? value : null;
 
-  // Handle Date objects - convert to ISO string
-  if (value instanceof Date) return value.toISOString();
-
-  // Handle timestamp fields - convert to ISO string
+  // Handle timestamp fields - convert to Doris DateTime string
   if (TIMESTAMP_FIELDS.includes(key as any) && value != null) {
     const date = parseTimestamp(value);
-    return date ? date.toISOString() : value;
+    return date ? formatDorisDateTime(date) : value;
   }
+
+  // Handle Date objects - convert to Doris DateTime string
+  if (value instanceof Date) return formatDorisDateTime(value);
 
   return value;
 };
@@ -934,17 +937,18 @@ const generateDateField = (
   sourceField: string,
   dateField: string,
 ): void => {
-  if (record[sourceField] && !record[dateField]) {
+  const value = record[dateField] ?? record[sourceField];
+
+  if (value) {
     try {
-      const date = parseTimestamp(record[sourceField]);
+      const date = parseTimestamp(value);
       if (date) {
-        // Let Doris handle timezone conversion automatically for Date fields
-        record[dateField] = date.toISOString();
+        record[dateField] = date.toISOString().slice(0, 10);
       }
     } catch (error) {
       logger.warn(`Failed to generate ${dateField} from ${sourceField}`, {
         sourceField,
-        value: record[sourceField],
+        value,
         error: error instanceof Error ? error.message : String(error),
       });
     }

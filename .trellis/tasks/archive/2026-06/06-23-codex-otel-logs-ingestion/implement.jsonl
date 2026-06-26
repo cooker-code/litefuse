@@ -1,0 +1,4 @@
+{"file": ".trellis/spec/root/project/monorepo-workflow.md", "reason": "Cross-package boundary, git remote policy, and verification matrix"}
+{"file": ".trellis/spec/web/backend/public-api.md", "reason": "OTLP logs endpoint follows public API route, auth, rate limit, body parsing, and test conventions"}
+{"file": ".trellis/spec/shared/backend/otel-ingestion.md", "reason": "Codex logs conversion contract and existing OTel ingestion processor boundary"}
+{"file": ".trellis/spec/worker/backend/queues.md", "reason": "Existing OTel ingestion worker queue remains the downstream processing path"}
