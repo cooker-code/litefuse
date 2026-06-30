@@ -1,0 +1,29 @@
+{
+  "id": "06-26-tablepro-test-db-workflow",
+  "name": "06-26-tablepro-test-db-workflow",
+  "title": "Document TablePro test database workflow",
+  "description": "",
+  "status": "in_progress",
+  "dev_type": null,
+  "scope": "root docs: TablePro MCP test database workflow",
+  "package": "root",
+  "priority": "P3",
+  "creator": "wangliangbj01",
+  "assignee": "wangliangbj01",
+  "createdAt": "2026-06-26",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [
+    "AGENTS.md",
+    ".trellis/tasks/06-26-06-26-tablepro-test-db-workflow/prd.md"
+  ],
+  "notes": "Documents that Litefuse test database operations should use TablePro MCP saved connections by name, with connect-before-query and identity/count checks before data modifications.",
+  "meta": {}
+}

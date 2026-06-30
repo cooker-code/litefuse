@@ -1,0 +1,11 @@
+{"file": ".trellis/spec/shared/backend/otel-ingestion.md", "reason": "Check final behavior against OTel source filtering and Claude Code retention contract"}
+{"file": "packages/shared/AGENTS.md", "reason": "Check shared-package lint/test requirements"}
+{"file": "scripts/run-local-cli-observability-smoke.sh", "reason": "bash -n passed"}
+{"file": "scripts/query-local-cli-observability-doris.mjs", "reason": "node --check passed"}
+{"file": "scripts/verify-local-cli-observability-ui.mjs", "reason": "node --check passed"}
+{"file": "web/src/__tests__/server/api/otel/codexLogConverter.servertest.ts", "reason": "Target Jest passed for Codex logs ignored and Claude Code log conversion"}
+{"file": "web/src/__tests__/server/api/otel/otelMapping.servertest.ts", "reason": "Target Jest passed for Codex native span drop and non-Codex same-name retention"}
+{"file": "packages/shared/src/server/otel/CodexLogConverter.ts", "reason": "Target shared eslint and shared tsc --noEmit passed"}
+{"file": "packages/shared/src/server/otel/OtelIngestionProcessor.ts", "reason": "Target shared eslint and shared tsc --noEmit passed"}
+{"file": "/Users/blank/.codex/config.toml", "reason": "Active config grep found no Litefuse OTEL or Codex hook event strings"}
+{"file": "/Users/blank/.codex/hooks.json", "reason": "Active hooks grep found no langfuse_hook.py reference"}

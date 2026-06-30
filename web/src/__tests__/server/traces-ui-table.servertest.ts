@@ -1,18 +1,235 @@
 import { v4 } from "uuid";
 import {
+  createEvent,
   createObservationsCh,
   createTracesCh,
+  dorisClient,
+  formatDataForDoris,
 } from "@langfuse/shared/src/server";
 import { createObservation, createTrace } from "@langfuse/shared/src/server";
 import {
   getTracesTable,
   type TracesTableUiReturnType,
+  type EventRecordInsertType,
   type ObservationRecordInsertType,
   type TraceRecordInsertType,
 } from "@langfuse/shared/src/server";
 import { type FilterState } from "@langfuse/shared";
 
+async function createEventsFull(events: EventRecordInsertType[]) {
+  await dorisClient().streamLoad(
+    "events_full",
+    formatDataForDoris(events, "events_full"),
+    {
+      format: "json",
+      strip_outer_array: true,
+      read_json_by_line: false,
+      max_filter_ratio: 0.1,
+      timeout: 600,
+    },
+  );
+}
+
 describe("Traces table API test", () => {
+  it("should use child observation session id when the root event session id is empty", async () => {
+    const project_id = v4();
+    const trace_id = v4();
+    const session_id = v4();
+    const root_span_id = v4();
+    const prompt_span_id = v4();
+    const now = Date.now();
+
+    await createEventsFull([
+      createEvent({
+        id: root_span_id,
+        span_id: root_span_id,
+        trace_id,
+        project_id,
+        parent_span_id: "",
+        name: "turn/start",
+        trace_name: "codex turn",
+        type: "SPAN",
+        session_id: null,
+        start_time: now,
+        end_time: now + 1000,
+        created_at: now,
+        updated_at: now,
+        event_ts: now,
+      }),
+      createEvent({
+        id: prompt_span_id,
+        span_id: prompt_span_id,
+        trace_id,
+        project_id,
+        parent_span_id: root_span_id,
+        name: "codex.user_prompt",
+        trace_name: "codex turn",
+        type: "GENERATION",
+        session_id,
+        start_time: now + 500,
+        end_time: now + 1000,
+        created_at: now + 500,
+        updated_at: now + 500,
+        event_ts: now + 500,
+      }),
+    ]);
+
+    const tableRows = await getTracesTable({
+      projectId: project_id,
+      filter: [],
+      searchQuery: undefined,
+      orderBy: undefined,
+      limit: 1,
+      page: 0,
+    });
+
+    expect(tableRows).toHaveLength(1);
+    expect(tableRows[0].id).toEqual(trace_id);
+    expect(tableRows[0].sessionId).toEqual(session_id);
+  });
+
+  it("should list child-only traces that carry a session id", async () => {
+    const project_id = v4();
+    const trace_id = v4();
+    const session_id = v4();
+    const missing_root_span_id = v4();
+    const prompt_span_id = v4();
+    const now = Date.now();
+
+    await createEventsFull([
+      createEvent({
+        id: prompt_span_id,
+        span_id: prompt_span_id,
+        trace_id,
+        project_id,
+        parent_span_id: missing_root_span_id,
+        name: "codex.user_prompt",
+        trace_name: "codex.user_prompt",
+        type: "GENERATION",
+        session_id,
+        input: "child-only prompt",
+        start_time: now,
+        end_time: now + 1000,
+        created_at: now,
+        updated_at: now,
+        event_ts: now,
+      }),
+    ]);
+
+    const tableRows = await getTracesTable({
+      projectId: project_id,
+      filter: [],
+      searchQuery: undefined,
+      orderBy: undefined,
+      limit: 1,
+      page: 0,
+    });
+
+    expect(tableRows).toHaveLength(1);
+    expect(tableRows[0].id).toEqual(trace_id);
+    expect(tableRows[0].sessionId).toEqual(session_id);
+  });
+
+  it("should hide Codex internal persistence traces that have no semantic agent event", async () => {
+    const project_id = v4();
+    const trace_id = v4();
+    const root_span_id = v4();
+    const now = Date.now();
+
+    await createEventsFull([
+      createEvent({
+        id: root_span_id,
+        span_id: root_span_id,
+        trace_id,
+        project_id,
+        parent_span_id: "",
+        name: "persist_rollout_items",
+        trace_name: "",
+        type: "SPAN",
+        input: null,
+        output: null,
+        start_time: now,
+        end_time: now + 1000,
+        created_at: now,
+        updated_at: now,
+        event_ts: now,
+      }),
+    ]);
+
+    const tableRows = await getTracesTable({
+      projectId: project_id,
+      filter: [],
+      searchQuery: undefined,
+      orderBy: undefined,
+      limit: 10,
+      page: 0,
+    });
+
+    expect(tableRows).toHaveLength(0);
+  });
+
+  it("should use a semantic Codex prompt row as the visible trace name when the root is internal", async () => {
+    const project_id = v4();
+    const trace_id = v4();
+    const session_id = v4();
+    const root_span_id = v4();
+    const prompt_span_id = v4();
+    const now = Date.now();
+
+    await createEventsFull([
+      createEvent({
+        id: root_span_id,
+        span_id: root_span_id,
+        trace_id,
+        project_id,
+        parent_span_id: "",
+        name: "persist_rollout_items",
+        trace_name: "",
+        type: "SPAN",
+        session_id: null,
+        input: null,
+        output: null,
+        start_time: now,
+        end_time: now + 1000,
+        created_at: now,
+        updated_at: now,
+        event_ts: now,
+      }),
+      createEvent({
+        id: prompt_span_id,
+        span_id: prompt_span_id,
+        trace_id,
+        project_id,
+        parent_span_id: root_span_id,
+        name: "codex.user_prompt",
+        trace_name: "",
+        type: "GENERATION",
+        session_id,
+        input: "summarize a useful trace",
+        output: null,
+        start_time: now + 100,
+        end_time: now + 1000,
+        created_at: now + 100,
+        updated_at: now + 100,
+        event_ts: now + 100,
+      }),
+    ]);
+
+    const tableRows = await getTracesTable({
+      projectId: project_id,
+      filter: [],
+      searchQuery: undefined,
+      orderBy: undefined,
+      limit: 10,
+      page: 0,
+    });
+
+    expect(tableRows).toHaveLength(1);
+    expect(tableRows[0].id).toEqual(trace_id);
+    expect(tableRows[0].name).toEqual("codex.user_prompt");
+    expect(tableRows[0].sessionId).toEqual(session_id);
+  });
+
   it("should get a correct trace without observation", async () => {
     const project_id = v4();
     const trace_id = v4();

@@ -26,6 +26,12 @@ import { queryDoris, commandDoris, queryDorisStream } from "./doris";
 import { dorisSearchCondition } from "../queries/doris-sql/search";
 import { TraceRecordReadType } from "./definitions";
 import { convertDorisToDomain } from "./traces_converters";
+import {
+  traceInputPreferredOrderSql,
+  traceOutputPreferredOrderSql,
+  traceRootPreferredOrderSql,
+  traceSemanticDisplayOrderSql,
+} from "./trace-representative-order";
 
 /**
  * Build a Doris CTE that aggregates events_full rows into one row per
@@ -39,9 +45,11 @@ import { convertDorisToDomain } from "./traces_converters";
  *     get JOINed:
  *       * `trace_scalars`: MAX_BY for scalar trace-level fields and
  *         MIN/MAX/SUM for time/cost aggregates. One row per trace.
- *       * `trace_root`: LIMIT 1 over `parent_span_id = ''` rows per
- *         trace to lift array (tags, metadata_*) and Variant (input,
- *         output) columns from the root span. One row per trace.
+ *       * `trace_root`: LIMIT 1 over a root-preferred representative row
+ *         per trace to lift array columns (tags, metadata_*).
+ *       * `trace_input` / `trace_output`: LIMIT 1 over IO-preferred
+ *         representative rows so agent traces can surface prompt/tool payloads
+ *         even when the root span is an internal bookkeeping span.
  *     The final SELECT joins them on (trace_id, project_id).
  *
  *   - MAX_BY ignores NULLs, so `MAX_BY(IF(cond, val, NULL), event_ts)`
@@ -58,17 +66,24 @@ const buildTraceAggregationQuery = (params: {
   whereSql: string;
   extraOrderBy?: string;
   extraLimit?: string;
+  additionalCtes?: string;
 }): string => {
-  const { whereSql, extraOrderBy = "", extraLimit = "" } = params;
+  const {
+    whereSql,
+    extraOrderBy = "",
+    extraLimit = "",
+    additionalCtes = "",
+  } = params;
   return `
-    WITH trace_scalars AS (
+    WITH ${additionalCtes ? `${additionalCtes},` : ""}
+    trace_scalars AS (
       SELECT
         trace_id,
         project_id,
         MIN(start_time) AS \`timestamp\`,
         MAX_BY(IF(trace_name <> '', trace_name, NULL), event_ts) AS name,
         MAX_BY(IF(user_id <> '', user_id, NULL), event_ts) AS user_id,
-        MAX_BY(IF(session_id <> '', session_id, NULL), event_ts) AS session_id,
+        MAX_BY(IF(session_id IS NOT NULL AND session_id <> '', session_id, NULL), event_ts) AS session_id,
         MAX_BY(IF(${dq("release")} <> '', ${dq("release")}, NULL), event_ts) AS ${dq("release")},
         MAX_BY(IF(version <> '', version, NULL), event_ts) AS version,
         MAX_BY(IF(environment <> '', environment, NULL), event_ts) AS environment,
@@ -83,14 +98,13 @@ const buildTraceAggregationQuery = (params: {
       GROUP BY trace_id, project_id
     ),
     trace_root AS (
-      -- Pick array / Variant columns from the root span per trace.
-      -- ROW_NUMBER over event_ts DESC + filter rn=1 gives "latest root span".
+      -- Pick array / Variant columns from a representative row per trace.
+      -- Prefer the root span when present, but keep orphan child-only traces
+      -- visible by falling back to the earliest row for that trace.
       SELECT
         trace_id,
         project_id,
         tags,
-        input,
-        output,
         metadata_names,
         metadata_values
       FROM (
@@ -98,17 +112,75 @@ const buildTraceAggregationQuery = (params: {
           trace_id,
           project_id,
           tags,
-          input,
-          output,
           metadata_names,
           metadata_values,
           ROW_NUMBER() OVER (
             PARTITION BY trace_id, project_id
-            ORDER BY event_ts DESC
+            ORDER BY
+              ${traceRootPreferredOrderSql}
           ) AS rn
         FROM events_full
         WHERE ${whereSql}
-          AND parent_span_id = ''
+      ) ranked
+      WHERE rn = 1
+    ),
+    trace_display AS (
+      SELECT
+        trace_id,
+        project_id,
+        name
+      FROM (
+        SELECT
+          trace_id,
+          project_id,
+          name,
+          ROW_NUMBER() OVER (
+            PARTITION BY trace_id, project_id
+            ORDER BY
+              ${traceSemanticDisplayOrderSql}
+          ) AS rn
+        FROM events_full
+        WHERE ${whereSql}
+      ) ranked
+      WHERE rn = 1
+    ),
+    trace_input AS (
+      SELECT
+        trace_id,
+        project_id,
+        input
+      FROM (
+        SELECT
+          trace_id,
+          project_id,
+          input,
+          ROW_NUMBER() OVER (
+            PARTITION BY trace_id, project_id
+            ORDER BY
+              ${traceInputPreferredOrderSql}
+          ) AS rn
+        FROM events_full
+        WHERE ${whereSql}
+      ) ranked
+      WHERE rn = 1
+    ),
+    trace_output AS (
+      SELECT
+        trace_id,
+        project_id,
+        output
+      FROM (
+        SELECT
+          trace_id,
+          project_id,
+          output,
+          ROW_NUMBER() OVER (
+            PARTITION BY trace_id, project_id
+            ORDER BY
+              ${traceOutputPreferredOrderSql}
+          ) AS rn
+        FROM events_full
+        WHERE ${whereSql}
       ) ranked
       WHERE rn = 1
     )
@@ -116,7 +188,7 @@ const buildTraceAggregationQuery = (params: {
       s.trace_id AS id,
       s.project_id,
       s.\`timestamp\`,
-      s.name,
+      COALESCE(s.name, d.name) AS name,
       s.user_id,
       s.session_id,
       s.${dq("release")},
@@ -129,13 +201,19 @@ const buildTraceAggregationQuery = (params: {
       s.event_ts,
       s.is_deleted,
       r.tags,
-      r.input,
-      r.output,
+      i.input,
+      o.output,
       r.metadata_names,
       r.metadata_values
     FROM trace_scalars s
     LEFT JOIN trace_root r
       ON r.trace_id = s.trace_id AND r.project_id = s.project_id
+    LEFT JOIN trace_display d
+      ON d.trace_id = s.trace_id AND d.project_id = s.project_id
+    LEFT JOIN trace_input i
+      ON i.trace_id = s.trace_id AND i.project_id = s.project_id
+    LEFT JOIN trace_output o
+      ON o.trace_id = s.trace_id AND o.project_id = s.project_id
     ${extraOrderBy}
     ${extraLimit}
   `;
@@ -308,16 +386,26 @@ export const getTracesBySessionId = async (
   sessionIds: string[],
   timestamp?: Date,
 ) => {
-  // session_id is denormalized onto every observation row by
-  // createEventRecord, so filtering by session_id in the inner scan
-  // is sufficient — the aggregation collapses to one row per trace.
+  // Some OTel sources attach the session id only to a child observation
+  // (for example a converted prompt log) while the native root span keeps
+  // session_id empty. First resolve matching trace ids from any row, then
+  // aggregate all rows for those traces so root-only fields stay available.
+  const matchingTraceIdsCte = `
+    matching_trace_ids AS (
+      SELECT DISTINCT trace_id, project_id
+      FROM events_full
+      WHERE session_id IN ({sessionIds: Array(String)})
+      AND project_id = {projectId: String}
+      ${timestamp ? `AND start_time >= {timestamp: DateTime}` : ""}
+    )
+  `;
   const whereSql = `
-    session_id IN ({sessionIds: Array(String)})
-    AND project_id = {projectId: String}
-    ${timestamp ? `AND start_time >= {timestamp: DateTime}` : ""}
+    project_id = {projectId: String}
+    AND trace_id IN (SELECT trace_id FROM matching_trace_ids)
   `;
   const query = buildTraceAggregationQuery({
     whereSql,
+    additionalCtes: matchingTraceIdsCte,
     extraOrderBy: "ORDER BY event_ts DESC",
   });
 
@@ -518,10 +606,12 @@ export const getTraceById = async ({
   // shape that the rest of the read path expects.
   const records: TraceRecordReadType[] = rawRecords.map((r) => ({
     ...r,
+    input: excludeInputOutput ? null : r.input,
+    output: excludeInputOutput ? null : r.output,
     metadata: zipDorisMetadataArrays(r.metadata_names, r.metadata_values),
   })) as TraceRecordReadType[];
 
-  const res = records.map((r) => convertDorisToDomain(r));
+  const res = records.map((r) => convertDorisToDomain(r, renderingProps));
 
   res.forEach((trace) => {
     recordDistribution(
@@ -752,20 +842,71 @@ export const getTracesIdentifierForSession = async (
   projectId: string,
   sessionId: string,
 ) => {
-  // Use window function to achieve LIMIT 1 BY semantics in Doris
   const query = `
+    WITH matching_trace_ids AS (
+      SELECT DISTINCT trace_id, project_id
+      FROM events_full
+      WHERE project_id = {projectId: String}
+      AND session_id = {sessionId: String}
+    ),
+    trace_representatives AS (
+      SELECT *
+      FROM (
+        SELECT
+          t.trace_id,
+          t.project_id,
+          t.user_id,
+          t.trace_name,
+          t.name,
+          t.start_time,
+          t.environment,
+          ROW_NUMBER() OVER (
+            PARTITION BY t.trace_id, t.project_id
+            ORDER BY
+              ${traceRootPreferredOrderSql}
+          ) AS rn
+        FROM events_full t
+        INNER JOIN matching_trace_ids m
+          ON m.project_id = t.project_id AND m.trace_id = t.trace_id
+        WHERE t.project_id = {projectId: String}
+          AND t.is_deleted = 0
+      ) ranked
+      WHERE rn = 1
+    ),
+    trace_display AS (
+      SELECT
+        trace_id,
+        project_id,
+        name
+      FROM (
+        SELECT
+          t.trace_id,
+          t.project_id,
+          t.name,
+          ROW_NUMBER() OVER (
+            PARTITION BY t.trace_id, t.project_id
+            ORDER BY
+              ${traceSemanticDisplayOrderSql}
+          ) AS rn
+        FROM events_full t
+        INNER JOIN matching_trace_ids m
+          ON m.project_id = t.project_id AND m.trace_id = t.trace_id
+        WHERE t.project_id = {projectId: String}
+          AND t.is_deleted = 0
+      ) ranked
+      WHERE rn = 1
+    )
     SELECT
-      trace_id AS id,
-      user_id,
-      name,
-      start_time AS timestamp,
-      project_id,
-      environment
-    FROM events_full
-    WHERE parent_span_id = ''
-    AND project_id = {projectId: String}
-    AND session_id = {sessionId: String}
-    ORDER BY start_time ASC;
+      t.trace_id AS id,
+      t.user_id,
+      COALESCE(NULLIF(t.trace_name, ''), NULLIF(d.name, ''), t.name) AS name,
+      t.start_time AS timestamp,
+      t.project_id,
+      t.environment
+    FROM trace_representatives t
+    LEFT JOIN trace_display d
+      ON d.project_id = t.project_id AND d.trace_id = t.trace_id
+    ORDER BY t.start_time ASC;
   `;
 
   const rows = await queryDoris<{

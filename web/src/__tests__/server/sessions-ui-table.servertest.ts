@@ -9,10 +9,13 @@ import {
   createTracesCh,
   getSessionsWithMetrics,
   getSessionMetricsFromEvents,
+  getSessionTracesFromEvents,
   getSessionsTable,
   getSessionsTableFromEvents,
   createEvent,
   createEventsCh,
+  dorisClient,
+  formatDataForDoris,
   type TraceRecordInsertType,
   type ObservationRecordInsertType,
   type EventRecordInsertType,
@@ -27,6 +30,20 @@ const isEventsPath = env.LITEFUSE_ENABLE_EVENTS_TABLE_V2_APIS === "true";
 const sessionsTable = isEventsPath
   ? getSessionsTableFromEvents
   : getSessionsTable;
+
+async function createEventsFull(events: EventRecordInsertType[]) {
+  await dorisClient().streamLoad(
+    "events_full",
+    formatDataForDoris(events, "events_full"),
+    {
+      format: "json",
+      strip_outer_array: true,
+      read_json_by_line: false,
+      max_filter_ratio: 0.1,
+      timeout: 600,
+    },
+  );
+}
 
 // Adapter for metrics: legacy takes filter/orderBy, events-based takes sessionIds
 async function sessionsWithMetrics(props: {
@@ -170,6 +187,133 @@ async function seedSessionData(
 
 describe("trpc.sessions", () => {
   describe("GET sessions.all", () => {
+    it("should include traces whose session id is only present on child events", async () => {
+      const { projectId } = await createOrgProjectAndApiKey();
+      const sessionId = v4();
+      const traceId = v4();
+      const rootSpanId = v4();
+      const childSpanId = v4();
+      const now = Date.now();
+
+      await prisma.traceSession.create({
+        data: {
+          id: sessionId,
+          projectId,
+        },
+      });
+
+      await createEventsFull([
+        createEvent({
+          id: rootSpanId,
+          span_id: rootSpanId,
+          trace_id: traceId,
+          project_id: projectId,
+          parent_span_id: "",
+          name: "turn/start",
+          trace_name: "codex turn",
+          type: "SPAN",
+          session_id: null,
+          start_time: now,
+          end_time: now + 1000,
+          created_at: now,
+          updated_at: now,
+          event_ts: now,
+        }),
+        createEvent({
+          id: childSpanId,
+          span_id: childSpanId,
+          trace_id: traceId,
+          project_id: projectId,
+          parent_span_id: rootSpanId,
+          name: "codex.user_prompt",
+          trace_name: "codex turn",
+          type: "GENERATION",
+          session_id: sessionId,
+          start_time: now + 500,
+          end_time: now + 1000,
+          created_at: now + 500,
+          updated_at: now + 500,
+          event_ts: now + 500,
+        }),
+      ]);
+
+      const uiSessions = await getSessionsTableFromEvents({
+        projectId,
+        filter: [],
+        orderBy: null,
+        limit: 10000,
+        page: 0,
+      });
+
+      expect(uiSessions).toHaveLength(1);
+      expect(uiSessions[0].session_id).toBe(sessionId);
+      expect(uiSessions[0].trace_count).toBe(1);
+      expect(uiSessions[0].trace_ids).toEqual([traceId]);
+
+      const traces = await getSessionTracesFromEvents({
+        projectId,
+        sessionId,
+      });
+
+      expect(traces.map((trace) => trace.id)).toEqual([traceId]);
+    });
+
+    it("should include child-only traces whose root span is missing", async () => {
+      const { projectId } = await createOrgProjectAndApiKey();
+      const sessionId = v4();
+      const traceId = v4();
+      const missingRootSpanId = v4();
+      const childSpanId = v4();
+      const now = Date.now();
+
+      await prisma.traceSession.create({
+        data: {
+          id: sessionId,
+          projectId,
+        },
+      });
+
+      await createEventsFull([
+        createEvent({
+          id: childSpanId,
+          span_id: childSpanId,
+          trace_id: traceId,
+          project_id: projectId,
+          parent_span_id: missingRootSpanId,
+          name: "codex.user_prompt",
+          trace_name: "codex.user_prompt",
+          type: "GENERATION",
+          session_id: sessionId,
+          input: "child-only prompt",
+          start_time: now,
+          end_time: now + 1000,
+          created_at: now,
+          updated_at: now,
+          event_ts: now,
+        }),
+      ]);
+
+      const uiSessions = await getSessionsTableFromEvents({
+        projectId,
+        filter: [],
+        orderBy: null,
+        limit: 10000,
+        page: 0,
+      });
+
+      expect(uiSessions).toHaveLength(1);
+      expect(uiSessions[0].session_id).toBe(sessionId);
+      expect(uiSessions[0].trace_count).toBe(1);
+      expect(uiSessions[0].trace_ids).toEqual([traceId]);
+
+      const traces = await getSessionTracesFromEvents({
+        projectId,
+        sessionId,
+      });
+
+      expect(traces.map((trace) => trace.id)).toEqual([traceId]);
+    });
+
     it("should GET all session", async () => {
       const { projectId } = await createOrgProjectAndApiKey();
       const sessionId = v4();

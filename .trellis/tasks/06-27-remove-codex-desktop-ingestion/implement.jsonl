@@ -1,0 +1,11 @@
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Cross-layer OTel source -> transform -> store -> display boundary guidance"}
+{"file": ".trellis/spec/shared/backend/otel-ingestion.md", "reason": "Canonical OTel conversion and ingestion processor contract"}
+{"file": "packages/shared/AGENTS.md", "reason": "Shared backend package validation and ownership rules"}
+{"file": "/Users/blank/.codex/config.toml", "reason": "Removed active Litefuse OTEL exporter block from Codex Desktop config"}
+{"file": "/Users/blank/.codex/hooks.json", "reason": "Removed active langfuse_hook.py Stop hook"}
+{"file": "packages/shared/src/server/otel/CodexLogConverter.ts", "reason": "Removed Codex log conversion while retaining Claude Code log conversion"}
+{"file": "packages/shared/src/server/otel/OtelIngestionProcessor.ts", "reason": "Drop Codex native telemetry sources before creating ingestion events"}
+{"file": "scripts/run-local-cli-observability-smoke.sh", "reason": "Removed Codex CLI smoke and output fallback path"}
+{"file": "scripts/query-local-cli-observability-doris.mjs", "reason": "Removed Codex self-observation query option"}
+{"file": "scripts/verify-local-cli-observability-ui.mjs", "reason": "Removed Codex self-observation query option"}
+{"file": ".trellis/spec/shared/backend/otel-ingestion.md", "reason": "Documented Codex Desktop source-level disablement contract"}

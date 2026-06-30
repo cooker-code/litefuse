@@ -24,6 +24,7 @@ import {
 } from "../";
 
 import { LangfuseOtelSpanAttributes } from "./attributes";
+import { isCodexNativeTelemetrySource } from "./codexSpanSemantics";
 import { ObservationTypeMapperRegistry } from "./ObservationTypeMapper";
 import { env } from "../../env";
 import { OtelIngestionQueue } from "../redis/otelIngestionQueue";
@@ -279,6 +280,16 @@ export class OtelIngestionProcessor {
                   attributes: spanAttributes,
                   instrumentationScopeName: scopeSpan?.scope?.name ?? "",
                 });
+
+                if (
+                  this.shouldDropCodexNativeTelemetrySpan({
+                    name,
+                    resourceAttributes,
+                    scopeName: scopeSpan?.scope?.name,
+                  })
+                ) {
+                  continue;
+                }
 
                 // Construct metadata object with the specified structure
                 const metadata = {
@@ -717,6 +728,7 @@ export class OtelIngestionProcessor {
   ): IngestionEventType[] {
     const events: IngestionEventType[] = [];
     const attributes = this.extractSpanAttributes(span);
+    const name = this.extractName(span.name, attributes);
 
     const traceId = this.parseId(span.traceId?.data ?? span.traceId);
     const parentObservationId = span?.parentSpanId
@@ -736,6 +748,15 @@ export class OtelIngestionProcessor {
         startTimeUnixNano: span.startTimeUnixNano,
         endTimeUnixNano: span.endTimeUnixNano,
       });
+    if (
+      this.shouldDropCodexNativeTelemetrySpan({
+        name,
+        resourceAttributes,
+        scopeName: scopeSpan?.scope?.name,
+      })
+    ) {
+      return [];
+    }
 
     const isRootSpan =
       !parentObservationId ||
@@ -783,6 +804,27 @@ export class OtelIngestionProcessor {
     events.push(observationEvent);
 
     return events;
+  }
+
+  private shouldDropCodexNativeTelemetrySpan(params: {
+    name: string;
+    resourceAttributes: Record<string, unknown>;
+    scopeName?: string | null;
+  }): boolean {
+    if (
+      !isCodexNativeTelemetrySource({
+        resourceAttributes: params.resourceAttributes,
+        scopeName: params.scopeName,
+      })
+    ) {
+      return false;
+    }
+
+    recordIncrement("langfuse.ingestion.otel.codex_native_span_dropped", 1, {
+      span_name: params.name,
+    });
+
+    return true;
   }
 
   private createTraceEvent(params: CreateTraceEventParams): IngestionEventType {
@@ -1110,6 +1152,14 @@ export class OtelIngestionProcessor {
         this.convertValueToPlainJavascript(v),
       );
     }
+    if (value.kvlistValue && value.kvlistValue.values !== undefined) {
+      return Object.fromEntries(
+        value.kvlistValue.values.map((v: any) => [
+          v.key,
+          this.convertValueToPlainJavascript(v.value),
+        ]),
+      );
+    }
     if (value.intValue && value.intValue.high === 0) {
       return value.intValue.low;
     }
@@ -1201,6 +1251,8 @@ export class OtelIngestionProcessor {
     let output = null;
     // Create a shallow copy of attributes to filter out used keys
     const rawFilteredAttributes = { ...attributes };
+    const isClaudeCodeTracingScope =
+      instrumentationScopeName === "com.anthropic.claude_code.tracing";
 
     // Pre-delete all potential input/output attribute keys to avoid duplicates
     // This ensures that if multiple frameworks' attributes are present, they're all filtered
@@ -1264,6 +1316,21 @@ export class OtelIngestionProcessor {
       delete rawFilteredAttributes[key];
     });
 
+    if (isClaudeCodeTracingScope) {
+      delete rawFilteredAttributes.user_prompt;
+      delete rawFilteredAttributes.user_prompt_length;
+      delete rawFilteredAttributes["response.model_output"];
+      delete rawFilteredAttributes.tool_input;
+      delete rawFilteredAttributes.tool_output;
+      delete rawFilteredAttributes["tool.input"];
+      delete rawFilteredAttributes["tool.output"];
+      delete rawFilteredAttributes.full_command;
+      delete rawFilteredAttributes.bash_command;
+      delete rawFilteredAttributes.file_path;
+      delete rawFilteredAttributes.content;
+      delete rawFilteredAttributes.diff;
+    }
+
     // Delete gen_ai.prompt.*, gen_ai.completion.*, llm.input_messages.*, llm.output_messages.*,
     // and metadata blob keys (already extracted into top-level metadata by extractMetadata())
     Object.keys(attributes).forEach((key) => {
@@ -1305,6 +1372,50 @@ export class OtelIngestionProcessor {
 
     if (input != null || output != null) {
       return { input, output, filteredAttributes };
+    }
+
+    if (isClaudeCodeTracingScope) {
+      const toolOutputEvent = events.find(
+        (event: Record<string, unknown>) => event.name === "tool.output",
+      );
+      const toolOutputEventAttributes =
+        toolOutputEvent?.attributes?.reduce((acc: any, attr: any) => {
+          acc[attr.key] = this.convertValueToPlainJavascript(attr.value);
+          return acc;
+        }, {}) ?? {};
+      const normalizeClaudeCodePayload = (value: unknown): unknown => {
+        if (value == null) return value;
+        return typeof value === "object" ? JSON.stringify(value) : value;
+      };
+
+      input = normalizeClaudeCodePayload(
+        attributes.user_prompt ??
+          attributes.tool_input ??
+          attributes["tool.input"] ??
+          attributes.full_command ??
+          attributes.bash_command ??
+          attributes.file_path ??
+          toolOutputEventAttributes.tool_input ??
+          toolOutputEventAttributes.input ??
+          toolOutputEventAttributes["tool.input"] ??
+          toolOutputEventAttributes.bash_command ??
+          toolOutputEventAttributes.file_path,
+      );
+      output = normalizeClaudeCodePayload(
+        attributes["response.model_output"] ??
+          attributes.tool_output ??
+          attributes["tool.output"] ??
+          attributes.content ??
+          attributes.diff ??
+          toolOutputEventAttributes.tool_output ??
+          toolOutputEventAttributes.output ??
+          toolOutputEventAttributes["tool.output"] ??
+          toolOutputEventAttributes.content ??
+          toolOutputEventAttributes.diff,
+      );
+      if (input != null || output != null) {
+        return { input, output, filteredAttributes };
+      }
     }
 
     // Vercel AI SDK
@@ -1629,6 +1740,7 @@ export class OtelIngestionProcessor {
       LangfuseOtelSpanAttributes.ENVIRONMENT,
       "deployment.environment.name",
       "deployment.environment",
+      "env",
     ];
 
     for (const key of environmentAttributeKeys) {
@@ -1647,6 +1759,16 @@ export class OtelIngestionProcessor {
     spanName: string,
     attributes: Record<string, unknown>,
   ): string {
+    if (
+      spanName.startsWith("claude_code.tool") &&
+      "tool_name" in attributes &&
+      attributes.tool_name
+    ) {
+      return typeof attributes.tool_name === "string"
+        ? attributes.tool_name
+        : JSON.stringify(attributes.tool_name);
+    }
+
     // GenAI tool name (standard OTel GenAI attribute)
     if ("gen_ai.tool.name" in attributes && attributes["gen_ai.tool.name"]) {
       return typeof attributes["gen_ai.tool.name"] === "string"

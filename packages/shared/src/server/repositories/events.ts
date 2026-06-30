@@ -2814,7 +2814,6 @@ export const hasAnySessionFromEventsTable = async (
     SELECT 1
     FROM events_full
     WHERE project_id = {projectId: String}
-    AND parent_span_id = ''
     AND session_id IS NOT NULL
     AND length(session_id) > 0
     LIMIT 1
@@ -2987,8 +2986,17 @@ export const getSessionMetricsFromEvents = async (props: {
     : "";
 
   const query = `
+    WITH trace_session_ids AS (
+      SELECT
+        trace_id,
+        project_id,
+        MAX_BY(IF(session_id IS NOT NULL AND session_id != '', session_id, NULL), event_ts) AS session_id
+      FROM events_full
+      WHERE project_id = {projectId: String}
+      GROUP BY trace_id, project_id
+    )
     SELECT
-      o.session_id,
+      ts.session_id,
       max(o.start_time) as max_timestamp,
       min(o.start_time) as min_timestamp,
       array_distinct(collect_list(o.trace_id)) as trace_ids,
@@ -3005,12 +3013,14 @@ export const getSessionMetricsFromEvents = async (props: {
       sum(if(MAP_CONTAINS_KEY(o.cost_details,'output'), o.cost_details['output'], 0)) as session_output_cost,
       sum(if(MAP_CONTAINS_KEY(o.cost_details,'total'), o.cost_details['total'], 0)) as session_total_cost
     FROM events_full o
+    INNER JOIN trace_session_ids ts
+      ON ts.project_id = o.project_id AND ts.trace_id = o.trace_id
     WHERE o.project_id = {projectId: String}
-    AND o.session_id IN ({sessionIds: Array(String)})
-    AND o.session_id IS NOT NULL
-    AND length(o.session_id) > 0
+    AND ts.session_id IN ({sessionIds: Array(String)})
+    AND ts.session_id IS NOT NULL
+    AND length(ts.session_id) > 0
     ${timeCondition}
-    GROUP BY o.session_id
+    GROUP BY ts.session_id
   `;
 
   const rows = await queryDoris<DorisSessionEventsMetricsRow>({

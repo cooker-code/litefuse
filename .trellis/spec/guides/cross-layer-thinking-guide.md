@@ -71,7 +71,20 @@ For each boundary:
 
 **Good**: Each layer only knows its neighbors
 
-### Mistake 4: Every Consumer Parses The Same Payload
+### Mistake 4: Treating Lower-Layer Tests As UI Backtests
+
+**Bad**: A UI-reported bug is marked verified after only a processor, repository,
+or API test passes.
+
+**Good**: The verification follows the user-visible path through Display. For a
+UI symptom, complete a browser/in-app UI check on data that should show the fix,
+or state that UI verification is still pending.
+
+**Rule**: If the user reports "UI shows empty/wrong/missing", final closeout must
+name the UI-layer verification explicitly. Lower-layer tests are useful evidence,
+but they are not the UI backtest.
+
+### Mistake 5: Every Consumer Parses The Same Payload
 
 **Bad**: A command reads JSONL events and casts fields inline:
 
@@ -116,6 +129,8 @@ After implementation:
 - [ ] Tested with edge cases (null, empty, invalid)
 - [ ] Verified error handling at each boundary
 - [ ] Checked data survives round-trip
+- [ ] For UI-reported bugs, checked the affected UI view with data that should
+      show the fix, or explicitly marked the UI backtest pending
 - [ ] Checked that consumers import shared decoders / projections instead of
       casting payload fields locally
 - [ ] Checked that derived state points back to the source event identifier

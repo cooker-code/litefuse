@@ -1,0 +1,24 @@
+{"file": ".trellis/tasks/06-27-local-cli-observability-tests/validation.md", "reason": "Existing ordinary-answer smoke baseline and report format"}
+{"file": ".trellis/tasks/06-27-codex-turn-input-output-observability/validation.md", "reason": "Existing Codex input output diagnosis and residual risks"}
+{"file": ".trellis/tasks/06-27-06-27-filter-codex-control-spans/validation.md", "reason": "Current Codex control-plane filtering decisions and test evidence"}
+{"file": "packages/shared/src/server/otel/CodexLogConverter.ts", "reason": "Targeted ESLint passed with --max-warnings 0 after fallback conversion changes"}
+{"file": "web/src/__tests__/server/api/otel/codexLogConverter.servertest.ts", "reason": "Focused Jest suite passed: 7 tests including Codex assistant output fallback"}
+{"file": "scripts/codex-litefuse-output-backfill.mjs", "reason": "node --check passed; real run posted codex.assistant_output via public OTEL logs and observed events_full row"}
+{"file": "scripts/run-local-cli-observability-smoke.sh", "reason": "bash -n passed; real three-CLI ordinary smoke produced input/output-present Doris evidence"}
+{"file": "scripts/verify-local-cli-observability-ui.mjs", "reason": "UI verifier opened real Litefuse traces for Claude Code, Codex, and Hermes; all returned ok=true"}
+{"file": "scripts/query-local-cli-observability-doris.mjs", "reason": "node --check passed after adding level/status_message output"}
+{"file": ".trellis/tasks/06-27-local-cli-complete-trace-observability/validation.md", "reason": "Three-CLI tool-call smoke and UI checks passed for Bash, exec_command, and Tool: terminal"}
+{"file": ".trellis/tasks/06-27-local-cli-complete-trace-observability/validation.md", "reason": "Three-CLI error smoke and UI checks passed; Codex level ERROR, Hermes exit_code 1, Claude Code trace-level tool.execution ERROR documented"}
+{"file": ".trellis/tasks/06-27-local-cli-complete-trace-observability/validation.md", "reason": "Codex full-trace grouping documents native prompt boundary: user_prompt has input while model request prompt nodes remain empty"}
+{"file": "scripts/verify-local-cli-observability-ui.mjs", "reason": "node --check passed after adding --page session and Postgres session checks"}
+{"file": ".trellis/tasks/06-27-local-cli-complete-trace-observability/validation.md", "reason": "Session detail UI checks passed for Claude Code, Codex, and Hermes ordinary runs with real session_id evidence"}
+{"file": "scripts/run-local-cli-observability-smoke.sh", "reason": "bash -n passed in final quality check"}
+{"file": "scripts/query-local-cli-observability-doris.mjs", "reason": "node --check passed in final quality check"}
+{"file": "scripts/codex-litefuse-output-backfill.mjs", "reason": "node --check passed in final quality check"}
+{"file": "scripts/verify-local-cli-observability-ui.mjs", "reason": "node --check passed in final quality check"}
+{"file": "packages/shared/src/server/otel/CodexLogConverter.ts", "reason": "targeted shared ESLint passed with --max-warnings 0"}
+{"file": "web/src/__tests__/server/api/otel/codexLogConverter.servertest.ts", "reason": "targeted ESLint and 7-test Jest suite passed"}
+{"file": "/Users/blank/Library/Application Support/TablePro/connections.json", "reason": "jq validation and TablePro MCP connect/query verified litefuse-doris now reaches active Doris events_full"}
+{"file": ".trellis/tasks/06-27-local-cli-complete-trace-observability/validation.md", "reason": "Task validation documents TablePro MCP post-fix count/latest-event and precise trace evidence"}
+{"file": "/Users/blank/Library/Application Support/TablePro/connections.json", "reason": "final TablePro MCP read-only reconnect succeeded after restoring litefuse-doris externalAccess=readOnly"}
+{"file": ".trellis/tasks/06-27-local-cli-complete-trace-observability/validation.md", "reason": "post-clean TablePro MCP query confirmed remaining rows for start_time_date <= 2026-06-26 is 0"}

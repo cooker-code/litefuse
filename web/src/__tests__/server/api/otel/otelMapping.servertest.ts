@@ -2959,6 +2959,16 @@ describe("OTel Resource Span Mapping", () => {
         },
       ],
       [
+        "should extract environment from Codex native resource env",
+        {
+          entity: "trace",
+          otelResourceAttributeKey: "env",
+          otelResourceAttributeValue: { stringValue: "litefuse-local" },
+          entityAttributeKey: "environment",
+          entityAttributeValue: "litefuse-local",
+        },
+      ],
+      [
         "should fallback to default on observation if no environment present",
         {
           entity: "observation",
@@ -3339,6 +3349,129 @@ describe("OTel Resource Span Mapping", () => {
       },
     );
 
+    describe("Codex native ingestion disablement", () => {
+      const buildCodexNativeSpan = ({
+        name,
+        serviceName = "codex-app-server",
+        scopeName = "codex-app-server",
+        attributes = [],
+        events = [],
+        status = { code: 1 },
+      }: {
+        name: string;
+        serviceName?: string;
+        scopeName?: string;
+        attributes?: Array<{ key: string; value: Record<string, unknown> }>;
+        events?: any[];
+        status?: { code?: number; message?: string };
+      }) => ({
+        resource: {
+          attributes: [
+            {
+              key: "service.name",
+              value: { stringValue: serviceName },
+            },
+            {
+              key: "env",
+              value: { stringValue: "litefuse-local" },
+            },
+          ],
+        },
+        scopeSpans: [
+          {
+            scope: {
+              name: scopeName,
+              version: "1.0.0",
+            },
+            spans: [
+              {
+                traceId: Buffer.from("abcdef1234567890abcdef1234567890", "hex"),
+                spanId: Buffer.from("1234567890abcdef", "hex"),
+                name,
+                kind: 1,
+                startTimeUnixNano: {
+                  low: 1000000,
+                  high: 406528574,
+                  unsigned: true,
+                },
+                endTimeUnixNano: {
+                  low: 2000000,
+                  high: 406528574,
+                  unsigned: true,
+                },
+                attributes,
+                events,
+                status,
+              },
+            ],
+          },
+        ],
+      });
+
+      it("drops Codex Desktop native spans without input/output or errors", async () => {
+        const events = await convertOtelSpanToIngestionEvent(
+          buildCodexNativeSpan({ name: "account/read" }),
+          new Set(),
+        );
+
+        expect(events).toEqual([]);
+      });
+
+      it("drops Codex Desktop native spans with error signal", async () => {
+        const events = await convertOtelSpanToIngestionEvent(
+          buildCodexNativeSpan({
+            name: "account/read",
+            status: { code: 2, message: "account lookup failed" },
+          }),
+          new Set(),
+        );
+
+        expect(events).toEqual([]);
+      });
+
+      it("drops Codex Desktop native spans when input/output exists", async () => {
+        const events = await convertOtelSpanToIngestionEvent(
+          buildCodexNativeSpan({
+            name: "config/read",
+            attributes: [
+              {
+                key: "input.value",
+                value: { stringValue: "config path" },
+              },
+            ],
+          }),
+          new Set(),
+        );
+
+        expect(events).toEqual([]);
+      });
+
+      it("drops Codex semantic spans because Codex ingestion is disabled", async () => {
+        const events = await convertOtelSpanToIngestionEvent(
+          buildCodexNativeSpan({ name: "turn/start" }),
+          new Set(),
+        );
+
+        expect(events).toEqual([]);
+      });
+
+      it("does not drop same-named spans from non-Codex sources", async () => {
+        const events = await convertOtelSpanToIngestionEvent(
+          buildCodexNativeSpan({
+            name: "thread/list",
+            serviceName: "example-app",
+            scopeName: "example-app",
+          }),
+          new Set(),
+        );
+
+        const observation = events.find(
+          (event) => event.type !== "trace-create",
+        );
+        expect(observation?.body.name).toBe("thread/list");
+      });
+    });
+
     it("should map llm.input_messages and llm.output_messages to input/output and filter from metadata", async () => {
       const traceId = "abcdef1234567890abcdef1234567890";
       const rootSpanId = "1234567890abcdef";
@@ -3484,6 +3617,558 @@ describe("OTel Resource Span Mapping", () => {
       expect(observation?.body.metadata?.attributes?.custom_attribute).toBe(
         "should_be_preserved",
       );
+    });
+
+    it("should map Claude Code interaction user_prompt and response.model_output to trace and observation input/output", async () => {
+      const traceId = "567d8c96ee734136666cda2fe4451163";
+      const rootSpanId = "58a30088f2f67132";
+      const userPrompt = "Reply with exactly: claude-native-input-test";
+      const modelOutput = "claude-native-output-test";
+
+      const claudeCodeInteractionSpan = {
+        resource: {
+          attributes: [
+            {
+              key: "service.name",
+              value: { stringValue: "claude-code" },
+            },
+          ],
+        },
+        scopeSpans: [
+          {
+            scope: {
+              name: "com.anthropic.claude_code.tracing",
+              version: "1.0.0",
+            },
+            spans: [
+              {
+                traceId: Buffer.from(traceId, "hex"),
+                spanId: Buffer.from(rootSpanId, "hex"),
+                name: "claude_code.interaction",
+                kind: 1,
+                startTimeUnixNano: {
+                  low: 0,
+                  high: 406528574,
+                  unsigned: true,
+                },
+                endTimeUnixNano: {
+                  low: 1000000,
+                  high: 406528574,
+                  unsigned: true,
+                },
+                attributes: [
+                  {
+                    key: "span.type",
+                    value: { stringValue: "agent" },
+                  },
+                  {
+                    key: "user_prompt",
+                    value: { stringValue: userPrompt },
+                  },
+                  {
+                    key: "user_prompt_length",
+                    value: {
+                      intValue: {
+                        low: userPrompt.length,
+                        high: 0,
+                        unsigned: false,
+                      },
+                    },
+                  },
+                  {
+                    key: "response.model_output",
+                    value: { stringValue: modelOutput },
+                  },
+                ],
+                status: {},
+              },
+            ],
+          },
+        ],
+      };
+
+      const events = await convertOtelSpanToIngestionEvent(
+        claudeCodeInteractionSpan,
+        new Set(),
+      );
+
+      const trace = events.find((e) => e.type === "trace-create");
+      const observation = events.find(
+        (e) => e.type.endsWith("-create") && e.type !== "trace-create",
+      );
+
+      expect(trace?.body.input).toBe(userPrompt);
+      expect(trace?.body.output).toBe(modelOutput);
+      expect(observation?.body.input).toBe(userPrompt);
+      expect(observation?.body.output).toBe(modelOutput);
+      expect(trace?.body.metadata?.attributes?.user_prompt).toBeUndefined();
+      expect(
+        trace?.body.metadata?.attributes?.["response.model_output"],
+      ).toBeUndefined();
+      expect(
+        observation?.body.metadata?.attributes?.user_prompt,
+      ).toBeUndefined();
+      expect(
+        observation?.body.metadata?.attributes?.user_prompt_length,
+      ).toBeUndefined();
+      expect(
+        observation?.body.metadata?.attributes?.["response.model_output"],
+      ).toBeUndefined();
+    });
+
+    it("should map Claude Code tool input and tool.output event when emitted", async () => {
+      const traceId = "667d8c96ee734136666cda2fe4451163";
+      const rootSpanId = "68a30088f2f67132";
+      const toolSpanId = "78a30088f2f67132";
+      const toolInput = '{"command":"git status --short"}';
+      const toolOutput =
+        " M packages/shared/src/server/otel/OtelIngestionProcessor.ts";
+
+      const claudeCodeToolSpan = {
+        resource: {
+          attributes: [
+            {
+              key: "service.name",
+              value: { stringValue: "claude-code" },
+            },
+          ],
+        },
+        scopeSpans: [
+          {
+            scope: {
+              name: "com.anthropic.claude_code.tracing",
+              version: "1.0.0",
+            },
+            spans: [
+              {
+                traceId: Buffer.from(traceId, "hex"),
+                spanId: Buffer.from(rootSpanId, "hex"),
+                name: "claude_code.interaction",
+                kind: 1,
+                startTimeUnixNano: {
+                  low: 0,
+                  high: 406528574,
+                  unsigned: true,
+                },
+                endTimeUnixNano: {
+                  low: 1000000,
+                  high: 406528574,
+                  unsigned: true,
+                },
+                attributes: [
+                  {
+                    key: "span.type",
+                    value: { stringValue: "interaction" },
+                  },
+                  {
+                    key: "user_prompt",
+                    value: { stringValue: "Run git status" },
+                  },
+                ],
+                status: {},
+              },
+              {
+                traceId: Buffer.from(traceId, "hex"),
+                spanId: Buffer.from(toolSpanId, "hex"),
+                parentSpanId: Buffer.from(rootSpanId, "hex"),
+                name: "claude_code.tool",
+                kind: 1,
+                startTimeUnixNano: {
+                  low: 1000000,
+                  high: 406528574,
+                  unsigned: true,
+                },
+                endTimeUnixNano: {
+                  low: 2000000,
+                  high: 406528574,
+                  unsigned: true,
+                },
+                attributes: [
+                  {
+                    key: "span.type",
+                    value: { stringValue: "tool" },
+                  },
+                  {
+                    key: "tool_name",
+                    value: { stringValue: "Bash" },
+                  },
+                  {
+                    key: "tool_use_id",
+                    value: { stringValue: "toolu_test_123" },
+                  },
+                  {
+                    key: "gen_ai.tool.call.id",
+                    value: { stringValue: "toolu_test_123" },
+                  },
+                  {
+                    key: "tool_input",
+                    value: { stringValue: toolInput },
+                  },
+                ],
+                events: [
+                  {
+                    name: "tool.output",
+                    attributes: [
+                      {
+                        key: "tool_output",
+                        value: { stringValue: toolOutput },
+                      },
+                    ],
+                  },
+                ],
+                status: {},
+              },
+            ],
+          },
+        ],
+      };
+
+      const events = await convertOtelSpanToIngestionEvent(
+        claudeCodeToolSpan,
+        new Set(),
+      );
+
+      const toolObservation = events.find((e) => e.type === "tool-create");
+
+      expect(toolObservation?.body.name).toBe("Bash");
+      expect(toolObservation?.body.input).toBe(toolInput);
+      expect(toolObservation?.body.output).toBe(toolOutput);
+      expect(
+        toolObservation?.body.metadata?.attributes?.tool_input,
+      ).toBeUndefined();
+      expect(toolObservation?.body.metadata?.attributes?.tool_name).toBe(
+        "Bash",
+      );
+      expect(toolObservation?.body.metadata?.attributes?.tool_use_id).toBe(
+        "toolu_test_123",
+      );
+    });
+
+    it("should map Claude Code detailed tool fields emitted by current telemetry", async () => {
+      const traceId = "777d8c96ee734136666cda2fe4451163";
+      const rootSpanId = "78a30088f2f67132";
+      const bashSpanId = "88a30088f2f67132";
+      const readSpanId = "98a30088f2f67132";
+      const editSpanId = "a8a30088f2f67132";
+      const bashCommand = "git status --short";
+      const bashOutput =
+        " M packages/shared/src/server/otel/OtelIngestionProcessor.ts";
+      const readPath = "/tmp/example.txt";
+      const readOutput = "example file content";
+      const editPath = "/tmp/example.txt";
+      const editDiff = JSON.stringify([
+        {
+          oldStart: 5,
+          oldLines: 1,
+          newStart: 5,
+          newLines: 1,
+          lines: ["-before", "+after"],
+        },
+      ]);
+
+      const claudeCodeToolSpan = {
+        resource: {
+          attributes: [
+            {
+              key: "service.name",
+              value: { stringValue: "claude-code" },
+            },
+          ],
+        },
+        scopeSpans: [
+          {
+            scope: {
+              name: "com.anthropic.claude_code.tracing",
+              version: "1.0.0",
+            },
+            spans: [
+              {
+                traceId: Buffer.from(traceId, "hex"),
+                spanId: Buffer.from(rootSpanId, "hex"),
+                name: "claude_code.interaction",
+                kind: 1,
+                startTimeUnixNano: {
+                  low: 0,
+                  high: 406528574,
+                  unsigned: true,
+                },
+                endTimeUnixNano: {
+                  low: 1000000,
+                  high: 406528574,
+                  unsigned: true,
+                },
+                attributes: [
+                  {
+                    key: "span.type",
+                    value: { stringValue: "interaction" },
+                  },
+                  {
+                    key: "user_prompt",
+                    value: { stringValue: "Inspect files" },
+                  },
+                ],
+                status: {},
+              },
+              {
+                traceId: Buffer.from(traceId, "hex"),
+                spanId: Buffer.from(bashSpanId, "hex"),
+                parentSpanId: Buffer.from(rootSpanId, "hex"),
+                name: "claude_code.tool",
+                kind: 1,
+                startTimeUnixNano: {
+                  low: 1000000,
+                  high: 406528574,
+                  unsigned: true,
+                },
+                endTimeUnixNano: {
+                  low: 2000000,
+                  high: 406528574,
+                  unsigned: true,
+                },
+                attributes: [
+                  {
+                    key: "span.type",
+                    value: { stringValue: "tool" },
+                  },
+                  {
+                    key: "tool_name",
+                    value: { stringValue: "Bash" },
+                  },
+                  {
+                    key: "tool_use_id",
+                    value: { stringValue: "toolu_bash" },
+                  },
+                  {
+                    key: "gen_ai.tool.call.id",
+                    value: { stringValue: "toolu_bash" },
+                  },
+                  {
+                    key: "full_command",
+                    value: { stringValue: bashCommand },
+                  },
+                ],
+                events: [
+                  {
+                    name: "tool.output",
+                    attributes: [
+                      {
+                        key: "bash_command",
+                        value: { stringValue: bashCommand },
+                      },
+                      {
+                        key: "output",
+                        value: { stringValue: bashOutput },
+                      },
+                    ],
+                  },
+                ],
+                status: {},
+              },
+              {
+                traceId: Buffer.from(traceId, "hex"),
+                spanId: Buffer.from(readSpanId, "hex"),
+                parentSpanId: Buffer.from(rootSpanId, "hex"),
+                name: "claude_code.tool",
+                kind: 1,
+                startTimeUnixNano: {
+                  low: 2000000,
+                  high: 406528574,
+                  unsigned: true,
+                },
+                endTimeUnixNano: {
+                  low: 3000000,
+                  high: 406528574,
+                  unsigned: true,
+                },
+                attributes: [
+                  {
+                    key: "span.type",
+                    value: { stringValue: "tool" },
+                  },
+                  {
+                    key: "tool_name",
+                    value: { stringValue: "Read" },
+                  },
+                  {
+                    key: "tool_use_id",
+                    value: { stringValue: "toolu_read" },
+                  },
+                  {
+                    key: "gen_ai.tool.call.id",
+                    value: { stringValue: "toolu_read" },
+                  },
+                  {
+                    key: "file_path",
+                    value: { stringValue: readPath },
+                  },
+                ],
+                events: [
+                  {
+                    name: "tool.output",
+                    attributes: [
+                      {
+                        key: "file_path",
+                        value: { stringValue: readPath },
+                      },
+                      {
+                        key: "content",
+                        value: { stringValue: readOutput },
+                      },
+                    ],
+                  },
+                ],
+                status: {},
+              },
+              {
+                traceId: Buffer.from(traceId, "hex"),
+                spanId: Buffer.from(editSpanId, "hex"),
+                parentSpanId: Buffer.from(rootSpanId, "hex"),
+                name: "claude_code.tool",
+                kind: 1,
+                startTimeUnixNano: {
+                  low: 3000000,
+                  high: 406528574,
+                  unsigned: true,
+                },
+                endTimeUnixNano: {
+                  low: 4000000,
+                  high: 406528574,
+                  unsigned: true,
+                },
+                attributes: [
+                  {
+                    key: "span.type",
+                    value: { stringValue: "tool" },
+                  },
+                  {
+                    key: "tool_name",
+                    value: { stringValue: "Edit" },
+                  },
+                  {
+                    key: "tool_use_id",
+                    value: { stringValue: "toolu_edit" },
+                  },
+                  {
+                    key: "gen_ai.tool.call.id",
+                    value: { stringValue: "toolu_edit" },
+                  },
+                  {
+                    key: "file_path",
+                    value: { stringValue: editPath },
+                  },
+                ],
+                events: [
+                  {
+                    name: "tool.output",
+                    attributes: [
+                      {
+                        key: "file_path",
+                        value: { stringValue: editPath },
+                      },
+                      {
+                        key: "diff",
+                        value: {
+                          arrayValue: {
+                            values: [
+                              {
+                                kvlistValue: {
+                                  values: [
+                                    {
+                                      key: "oldStart",
+                                      value: {
+                                        intValue: {
+                                          low: 5,
+                                          high: 0,
+                                          unsigned: false,
+                                        },
+                                      },
+                                    },
+                                    {
+                                      key: "oldLines",
+                                      value: {
+                                        intValue: {
+                                          low: 1,
+                                          high: 0,
+                                          unsigned: false,
+                                        },
+                                      },
+                                    },
+                                    {
+                                      key: "newStart",
+                                      value: {
+                                        intValue: {
+                                          low: 5,
+                                          high: 0,
+                                          unsigned: false,
+                                        },
+                                      },
+                                    },
+                                    {
+                                      key: "newLines",
+                                      value: {
+                                        intValue: {
+                                          low: 1,
+                                          high: 0,
+                                          unsigned: false,
+                                        },
+                                      },
+                                    },
+                                    {
+                                      key: "lines",
+                                      value: {
+                                        arrayValue: {
+                                          values: [
+                                            { stringValue: "-before" },
+                                            { stringValue: "+after" },
+                                          ],
+                                        },
+                                      },
+                                    },
+                                  ],
+                                },
+                              },
+                            ],
+                          },
+                        },
+                      },
+                    ],
+                  },
+                ],
+                status: {},
+              },
+            ],
+          },
+        ],
+      };
+
+      const events = await convertOtelSpanToIngestionEvent(
+        claudeCodeToolSpan,
+        new Set(),
+      );
+
+      const toolObservations = events.filter((e) => e.type === "tool-create");
+      const bashObservation = toolObservations.find(
+        (e) => e.body.name === "Bash",
+      );
+      const readObservation = toolObservations.find(
+        (e) => e.body.name === "Read",
+      );
+      const editObservation = toolObservations.find(
+        (e) => e.body.name === "Edit",
+      );
+
+      expect(bashObservation?.body.input).toBe(bashCommand);
+      expect(bashObservation?.body.output).toBe(bashOutput);
+      expect(readObservation?.body.input).toBe(readPath);
+      expect(readObservation?.body.output).toBe(readOutput);
+      expect(editObservation?.body.input).toBe(editPath);
+      expect(editObservation?.body.output).toBe(editDiff);
+      expect(
+        bashObservation?.body.metadata?.attributes?.full_command,
+      ).toBeUndefined();
+      expect(
+        readObservation?.body.metadata?.attributes?.file_path,
+      ).toBeUndefined();
     });
 
     it("should filter all input/output attribute patterns from metadata.attributes while preserving custom attributes", async () => {

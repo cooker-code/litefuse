@@ -1,9 +1,14 @@
 import {
   checkTraceExistsAndGetTimestamp,
+  createEvent,
   createTracesCh,
+  dorisClient,
+  formatDataForDoris,
+  type EventRecordInsertType,
 } from "@langfuse/shared/src/server";
 import {
   getTraceById,
+  getTracesIdentifierForSession,
   getTracesBySessionId,
 } from "@langfuse/shared/src/server";
 import { v4 } from "uuid";
@@ -11,6 +16,20 @@ import { createObservation, createTrace } from "@langfuse/shared/src/server";
 import { createObservationsCh } from "@langfuse/shared/src/server";
 
 const projectId = "7a88fb47-b4e2-43b8-a06c-a5ce950dc53a";
+
+async function createEventsFull(events: EventRecordInsertType[]) {
+  await dorisClient().streamLoad(
+    "events_full",
+    formatDataForDoris(events, "events_full"),
+    {
+      format: "json",
+      strip_outer_array: true,
+      read_json_by_line: false,
+      max_filter_ratio: 0.1,
+      timeout: 600,
+    },
+  );
+}
 
 describe("Clickhouse Traces Repository Test", () => {
   it("should throw if no traces are found", async () => {
@@ -185,6 +204,174 @@ describe("Clickhouse Traces Repository Test", () => {
     const resultIds = results.map((result) => result.id);
     expect(resultIds).toContain(trace1.id);
     expect(resultIds).toContain(trace2.id);
+  });
+
+  it("should retrieve full root trace data when only a child event has session ID", async () => {
+    const sessionId = v4();
+    const traceId = v4();
+    const rootSpanId = v4();
+    const childSpanId = v4();
+    const now = Date.now();
+
+    await createEventsFull([
+      createEvent({
+        id: rootSpanId,
+        span_id: rootSpanId,
+        trace_id: traceId,
+        project_id: projectId,
+        parent_span_id: "",
+        name: "turn/start",
+        trace_name: "codex turn",
+        type: "SPAN",
+        session_id: null,
+        tags: ["root-tag"],
+        bookmarked: true,
+        input: "root input",
+        start_time: now,
+        end_time: now + 1000,
+        created_at: now,
+        updated_at: now,
+        event_ts: now,
+      }),
+      createEvent({
+        id: childSpanId,
+        span_id: childSpanId,
+        trace_id: traceId,
+        project_id: projectId,
+        parent_span_id: rootSpanId,
+        name: "codex.user_prompt",
+        trace_name: "codex turn",
+        type: "GENERATION",
+        session_id: sessionId,
+        input: null,
+        output: null,
+        start_time: now + 500,
+        end_time: now + 1000,
+        created_at: now + 500,
+        updated_at: now + 500,
+        event_ts: now + 500,
+      }),
+    ]);
+
+    const results = await getTracesBySessionId(projectId, [sessionId]);
+
+    expect(results).toHaveLength(1);
+    expect(results[0].id).toEqual(traceId);
+    expect(results[0].sessionId).toEqual(sessionId);
+    expect(results[0].tags).toEqual(["root-tag"]);
+    expect(results[0].bookmarked).toBe(true);
+    expect(results[0].input).toEqual("root input");
+  });
+
+  it("should use semantic child IO when a Codex internal root span has no useful IO", async () => {
+    const sessionId = v4();
+    const traceId = v4();
+    const rootSpanId = v4();
+    const promptSpanId = v4();
+    const now = Date.now();
+
+    await createEventsFull([
+      createEvent({
+        id: rootSpanId,
+        span_id: rootSpanId,
+        trace_id: traceId,
+        project_id: projectId,
+        parent_span_id: "",
+        name: "persist_rollout_items",
+        trace_name: "",
+        type: "SPAN",
+        session_id: null,
+        tags: ["codex"],
+        bookmarked: true,
+        input: null,
+        output: null,
+        metadata: { root: "kept" },
+        start_time: now,
+        end_time: now + 100,
+        created_at: now,
+        updated_at: now,
+        event_ts: now,
+      }),
+      createEvent({
+        id: promptSpanId,
+        span_id: promptSpanId,
+        trace_id: traceId,
+        project_id: projectId,
+        parent_span_id: rootSpanId,
+        name: "codex.user_prompt",
+        trace_name: "",
+        type: "GENERATION",
+        session_id: sessionId,
+        input: "collect the agent work into a useful trace",
+        output: null,
+        start_time: now + 10,
+        end_time: now + 100,
+        created_at: now + 10,
+        updated_at: now + 10,
+        event_ts: now + 10,
+      }),
+    ]);
+
+    const identifiers = await getTracesIdentifierForSession(
+      projectId,
+      sessionId,
+    );
+    const result = await getTraceById({ traceId, projectId });
+
+    expect(identifiers).toHaveLength(1);
+    expect(identifiers[0].name).toEqual("codex.user_prompt");
+    expect(result).not.toBeNull();
+    expect(result?.name).toEqual("codex.user_prompt");
+    expect(result?.sessionId).toEqual(sessionId);
+    expect(result?.tags).toEqual(["codex"]);
+    expect(result?.bookmarked).toBe(true);
+    expect(result?.input).toEqual("collect the agent work into a useful trace");
+    expect(result?.output).toBeNull();
+    expect(result?.metadata).toEqual({
+      root: "kept",
+      server: "Node",
+      source: "API",
+    });
+  });
+
+  it("should retrieve child-only traces whose root event is missing", async () => {
+    const sessionId = v4();
+    const traceId = v4();
+    const missingRootSpanId = v4();
+    const childSpanId = v4();
+    const now = Date.now();
+
+    await createEventsFull([
+      createEvent({
+        id: childSpanId,
+        span_id: childSpanId,
+        trace_id: traceId,
+        project_id: projectId,
+        parent_span_id: missingRootSpanId,
+        name: "codex.user_prompt",
+        trace_name: "codex.user_prompt",
+        type: "GENERATION",
+        session_id: sessionId,
+        input: "child-only prompt",
+        start_time: now,
+        end_time: now + 1000,
+        created_at: now,
+        updated_at: now,
+        event_ts: now,
+      }),
+    ]);
+
+    const identifiers = await getTracesIdentifierForSession(
+      projectId,
+      sessionId,
+    );
+    const tracesBySession = await getTracesBySessionId(projectId, [sessionId]);
+
+    expect(identifiers.map((trace) => trace.id)).toEqual([traceId]);
+    expect(tracesBySession).toHaveLength(1);
+    expect(tracesBySession[0].id).toEqual(traceId);
+    expect(tracesBySession[0].sessionId).toEqual(sessionId);
+    expect(tracesBySession[0].input).toEqual("child-only prompt");
   });
 
   it("should check if trace exists with level filter", async () => {

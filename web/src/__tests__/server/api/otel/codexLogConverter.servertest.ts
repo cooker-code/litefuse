@@ -4,7 +4,7 @@ import {
 } from "@langfuse/shared/src/server";
 
 describe("agent OTEL log conversion", () => {
-  it("converts codex.user_prompt logs to spans with input", async () => {
+  it("ignores Codex log events because Codex Desktop ingestion is disabled", () => {
     const { resourceSpans, converted } = convertOtelLogsToPromptSpans({
       projectId: "test-project",
       resourceLogs: [
@@ -12,7 +12,6 @@ describe("agent OTEL log conversion", () => {
           resource: {
             attributes: [
               { key: "service.name", value: { stringValue: "codex_exec" } },
-              { key: "service.version", value: { stringValue: "0.135.0" } },
               { key: "env", value: { stringValue: "litefuse-local" } },
             ],
           },
@@ -20,7 +19,6 @@ describe("agent OTEL log conversion", () => {
             {
               logRecords: [
                 {
-                  timeUnixNano: "0",
                   observedTimeUnixNano: "1782215694530864000",
                   traceId: "c996a852bff60a8dd5efbe77675e8279",
                   spanId: "10083592a06dd087",
@@ -35,78 +33,35 @@ describe("agent OTEL log conversion", () => {
                         stringValue: "Reply with exactly: codex-input-test",
                       },
                     },
-                    {
-                      key: "prompt_length",
-                      value: { stringValue: "42" },
-                    },
-                    {
-                      key: "event.timestamp",
-                      value: { stringValue: "2026-06-23T11:54:54.530Z" },
-                    },
-                    {
-                      key: "conversation.id",
-                      value: {
-                        stringValue: "019ef455-5576-7792-bc39-446973f77469",
-                      },
-                    },
-                    { key: "model", value: { stringValue: "gpt-5.5" } },
-                    {
-                      key: "user.email",
-                      value: { stringValue: "private@example.com" },
-                    },
                   ],
                 },
-              ],
-            },
-          ],
-        },
-      ],
-    });
-
-    expect(converted).toBe(1);
-    expect(resourceSpans).toHaveLength(1);
-
-    const processor = new OtelIngestionProcessor({
-      projectId: "test-project",
-    });
-    (processor as any).seenTraces = new Set();
-    (processor as any).isInitialized = true;
-
-    const events = await processor.processToIngestionEvents(resourceSpans);
-    const traceEvent = events.find((event) => event.type === "trace-create");
-    const generationEvent = events.find(
-      (event) => event.type === "generation-create",
-    );
-
-    expect(traceEvent?.body.input).toBe("Reply with exactly: codex-input-test");
-    expect(generationEvent?.body.input).toBe(
-      "Reply with exactly: codex-input-test",
-    );
-    expect(JSON.stringify(traceEvent?.body.metadata)).not.toContain(
-      "private@example.com",
-    );
-  });
-
-  it("keeps prompt logs on the native Codex trace when span context exists", async () => {
-    const { resourceSpans } = convertOtelLogsToPromptSpans({
-      projectId: "test-project",
-      resourceLogs: [
-        {
-          scopeLogs: [
-            {
-              logRecords: [
                 {
-                  observedTimeUnixNano: "1782215694530864000",
-                  traceId: "47af75935a231b96504a722638991fc0",
-                  spanId: "d82a36ee56e138d1",
+                  observedTimeUnixNano: "1782215695530864000",
+                  traceId: "c996a852bff60a8dd5efbe77675e8279",
+                  spanId: "10083592a06dd088",
                   attributes: [
                     {
                       key: "event.name",
-                      value: { stringValue: "codex.user_prompt" },
+                      value: { stringValue: "codex.tool_result" },
                     },
                     {
-                      key: "prompt",
-                      value: { stringValue: "connect this prompt to the run" },
+                      key: "output",
+                      value: { stringValue: "Process exited with code 0" },
+                    },
+                  ],
+                },
+                {
+                  observedTimeUnixNano: "1782215696530864000",
+                  traceId: "c996a852bff60a8dd5efbe77675e8279",
+                  spanId: "10083592a06dd089",
+                  attributes: [
+                    {
+                      key: "event.name",
+                      value: { stringValue: "codex.assistant_output" },
+                    },
+                    {
+                      key: "output",
+                      value: { stringValue: "codex output" },
                     },
                   ],
                 },
@@ -117,30 +72,8 @@ describe("agent OTEL log conversion", () => {
       ],
     });
 
-    const convertedSpan = resourceSpans[0].scopeSpans[0].spans[0];
-    expect(convertedSpan.traceId).toBe("47af75935a231b96504a722638991fc0");
-    expect(convertedSpan.spanId).not.toBe("d82a36ee56e138d1");
-    expect(convertedSpan.parentSpanId).toBe("d82a36ee56e138d1");
-
-    const processor = new OtelIngestionProcessor({
-      projectId: "test-project",
-    });
-    (processor as any).seenTraces = new Set();
-    (processor as any).isInitialized = true;
-
-    const events = await processor.processToIngestionEvents(resourceSpans);
-    const traceEvent = events.find((event) => event.type === "trace-create");
-    const generationEvent = events.find(
-      (event) => event.type === "generation-create",
-    );
-
-    expect(traceEvent?.body.id).toBe("47af75935a231b96504a722638991fc0");
-    expect(traceEvent?.body.input).toBe("connect this prompt to the run");
-    expect(generationEvent?.body.traceId).toBe(
-      "47af75935a231b96504a722638991fc0",
-    );
-    expect(generationEvent?.body.parentObservationId).toBe("d82a36ee56e138d1");
-    expect(generationEvent?.body.input).toBe("connect this prompt to the run");
+    expect(converted).toBe(0);
+    expect(resourceSpans).toEqual([]);
   });
 
   it("converts Claude Code user_prompt logs to spans with input", async () => {
@@ -232,5 +165,116 @@ describe("agent OTEL log conversion", () => {
     expect(JSON.stringify(traceEvent?.body.metadata)).not.toContain(
       "private@example.com",
     );
+  });
+
+  it("converts Claude Code raw API body logs to the native llm_request observation", async () => {
+    const traceId = "20170f6b63b72582063a6438e1ed42e9";
+    const llmRequestSpanId = "a3cd2af219f8a131";
+    const requestBody = '{"messages":[{"role":"user","content":"hi"}]}';
+    const responseBody =
+      '{"content":[{"type":"text","text":"hello from Claude"}]}';
+
+    const { resourceSpans, converted } = convertOtelLogsToPromptSpans({
+      projectId: "test-project",
+      resourceLogs: [
+        {
+          resource: {
+            attributes: [
+              { key: "service.name", value: { stringValue: "claude-code" } },
+              { key: "service.version", value: { stringValue: "2.1.193" } },
+              {
+                key: "deployment.environment",
+                value: { stringValue: "litefuse-local" },
+              },
+            ],
+          },
+          scopeLogs: [
+            {
+              logRecords: [
+                {
+                  observedTimeUnixNano: "1782215694530864000",
+                  traceId,
+                  spanId: llmRequestSpanId,
+                  body: { stringValue: "claude_code.api_request_body" },
+                  attributes: [
+                    {
+                      key: "event.name",
+                      value: { stringValue: "api_request_body" },
+                    },
+                    {
+                      key: "body",
+                      value: { stringValue: requestBody },
+                    },
+                    {
+                      key: "session.id",
+                      value: {
+                        stringValue: "bc23eef6-f42c-4a54-b083-afc619fb858c",
+                      },
+                    },
+                    {
+                      key: "model",
+                      value: { stringValue: "claude-sonnet-4-6" },
+                    },
+                  ],
+                },
+                {
+                  observedTimeUnixNano: "1782215695530864000",
+                  traceId,
+                  spanId: llmRequestSpanId,
+                  body: { stringValue: "claude_code.api_response_body" },
+                  attributes: [
+                    {
+                      key: "event.name",
+                      value: { stringValue: "api_response_body" },
+                    },
+                    {
+                      key: "body",
+                      value: { stringValue: responseBody },
+                    },
+                    {
+                      key: "session.id",
+                      value: {
+                        stringValue: "bc23eef6-f42c-4a54-b083-afc619fb858c",
+                      },
+                    },
+                    {
+                      key: "model",
+                      value: { stringValue: "claude-sonnet-4-6" },
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(converted).toBe(2);
+    expect(resourceSpans).toHaveLength(1);
+
+    const convertedSpans = resourceSpans[0].scopeSpans[0].spans;
+    expect(convertedSpans).toHaveLength(1);
+    expect(convertedSpans[0].name).toBe("claude_code.llm_request");
+    expect(convertedSpans[0].traceId).toBe(traceId);
+    expect(convertedSpans[0].spanId).not.toBe(llmRequestSpanId);
+    expect(convertedSpans[0].parentSpanId).toBe(llmRequestSpanId);
+
+    const processor = new OtelIngestionProcessor({
+      projectId: "test-project",
+    });
+    (processor as any).seenTraces = new Set();
+    (processor as any).isInitialized = true;
+
+    const events = await processor.processToIngestionEvents(resourceSpans);
+    const generationEvents = events.filter(
+      (event) => event.type === "generation-create",
+    );
+
+    expect(generationEvents).toHaveLength(1);
+    expect(generationEvents[0].body.id).not.toBe(llmRequestSpanId);
+    expect(generationEvents[0].body.parentObservationId).toBe(llmRequestSpanId);
+    expect(generationEvents[0].body.input).toBe(requestBody);
+    expect(generationEvents[0].body.output).toBe(responseBody);
   });
 });

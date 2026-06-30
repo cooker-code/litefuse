@@ -1,0 +1,3 @@
+{"_example": "Fill with {\"file\": \"<path>\", \"reason\": \"<why>\"}. Put spec/research files only — no code paths. Run `python3 .trellis/scripts/get_context.py --mode packages` to list available specs. Delete this line once real entries are added."}
+{"file": "/Users/blank/note/ima/20260626/Claude_Codex_Hermes_CLI常用命令对比_20260626.md", "reason": "source CLI command matrix and smoke test commands"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Source to display validation guide"}

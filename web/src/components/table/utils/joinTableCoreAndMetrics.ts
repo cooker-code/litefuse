@@ -4,6 +4,9 @@ export function joinTableCoreAndMetrics<
 >(
   userCoreData?: Core[],
   userMetricsData?: Metric[],
+  options?: {
+    preserveCoreKeys?: ReadonlyArray<Extract<keyof Core, keyof Metric>>;
+  },
 ): {
   status: "loading" | "error" | "success";
   rows: (Core & Partial<Metric>)[] | undefined;
@@ -36,9 +39,20 @@ export function joinTableCoreAndMetrics<
 
   const joinedData = userCoreDataProcessed.map((userCore) => {
     const metrics = metricsById[userCore.id];
+    const preservedCoreFields = (options?.preserveCoreKeys ?? []).reduce<
+      Partial<Core>
+    >(
+      (preservedFields, key) => ({
+        ...preservedFields,
+        [key]: userCore[key],
+      }),
+      {},
+    );
+
     return {
       ...userCore,
       ...(metrics ?? ({} as Partial<Metric>)),
+      ...preservedCoreFields,
     };
   });
 

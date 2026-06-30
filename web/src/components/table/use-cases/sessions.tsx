@@ -363,6 +363,7 @@ export default function SessionsTable({
       joinTableCoreAndMetrics<SessionCoreOutput, SessionMetricOutput>(
         sessions.data?.sessions,
         sessionMetrics.data,
+        { preserveCoreKeys: ["environment"] },
       ),
     [sessions.data?.sessions, sessionMetrics.data],
   );

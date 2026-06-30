@@ -1,0 +1,31 @@
+{
+  "id": "local-cli-turn-observability",
+  "name": "local-cli-turn-observability",
+  "title": "Connect local CLI turns to Litefuse",
+  "description": "Make Codex, Claude Code, and Hermes local CLI turns observable in Litefuse with repeatable tests and reports.",
+  "status": "planning",
+  "dev_type": null,
+  "scope": null,
+  "package": "shared",
+  "priority": "P1",
+  "creator": "wangliangbj01",
+  "assignee": "wangliangbj01",
+  "createdAt": "2026-06-27",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [
+    "06-27-local-cli-observability-tests",
+    "06-27-codex-turn-input-output-observability",
+    "06-27-claude-hermes-litefuse-ingestion",
+    "06-27-local-cli-complete-trace-observability"
+  ],
+  "parent": null,
+  "relatedFiles": [],
+  "notes": "",
+  "meta": {}
+}

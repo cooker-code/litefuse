@@ -12,11 +12,11 @@ import {
   getDorisProjectIdDefaultFilter,
 } from "../queries/doris-sql/factory";
 import { orderByToDorisSQL } from "../queries/doris-sql/orderby-factory";
+import { DateTimeFilter as DorisDateTimeFilter } from "../queries/doris-sql/doris-filter";
 import {
-  StringFilter as DorisStringFilter,
-  StringOptionsFilter as DorisStringOptionsFilter,
-  DateTimeFilter as DorisDateTimeFilter,
-} from "../queries/doris-sql/doris-filter";
+  traceRootPreferredOrderSql,
+  traceSemanticDisplayOrderSql,
+} from "../repositories/trace-representative-order";
 
 type SessionEventsBaseReturnType = {
   session_id: string;
@@ -45,24 +45,93 @@ export type SessionTraceFromEvents = {
   userId: string | null;
 };
 
+const traceSessionIdsCte = `
+  trace_session_ids AS (
+    SELECT
+      trace_id,
+      project_id,
+      MAX_BY(IF(session_id IS NOT NULL AND session_id != '', session_id, NULL), event_ts) AS session_id
+    FROM events_full
+    WHERE project_id = {projectId: String}
+    GROUP BY trace_id, project_id
+  )
+`;
+
+const traceRepresentativesCte = `
+  trace_representatives AS (
+    SELECT *
+    FROM (
+      SELECT
+        t.trace_id,
+        t.project_id,
+        t.start_time,
+        t.user_id,
+        t.tags,
+        t.environment,
+        t.bookmarked,
+        t.parent_span_id,
+        t.trace_name,
+        t.name,
+        t.session_id,
+        ROW_NUMBER() OVER (
+          PARTITION BY t.trace_id, t.project_id
+          ORDER BY
+            ${traceRootPreferredOrderSql}
+        ) AS rn
+      FROM events_full t
+      WHERE t.project_id = {projectId: String}
+        AND t.is_deleted = 0
+    ) ranked
+    WHERE rn = 1
+  )
+`;
+
+const traceDisplayRowsCte = `
+  trace_display_rows AS (
+    SELECT
+      trace_id,
+      project_id,
+      name
+    FROM (
+      SELECT
+        t.trace_id,
+        t.project_id,
+        t.name,
+        ROW_NUMBER() OVER (
+          PARTITION BY t.trace_id, t.project_id
+          ORDER BY
+            ${traceSemanticDisplayOrderSql}
+        ) AS rn
+      FROM events_full t
+      WHERE t.project_id = {projectId: String}
+        AND t.is_deleted = 0
+    ) ranked
+    WHERE rn = 1
+  )
+`;
+
 export const getSessionTracesFromEvents = async (props: {
   projectId: string;
   sessionId: string;
 }) => {
-  // Reads synthetic trace spans (parent_span_id = '') from events_full.
   const query = `
+    WITH ${traceSessionIdsCte},
+    ${traceRepresentativesCte},
+    ${traceDisplayRowsCte}
     SELECT
-      trace_id AS id,
-      name,
-      start_time AS \`timestamp\`,
-      environment,
-      user_id
-    FROM events_full t
-    WHERE t.session_id = {sessionId: String}
+      t.trace_id AS id,
+      COALESCE(NULLIF(t.trace_name, ''), NULLIF(td.name, ''), t.name) AS name,
+      t.start_time AS \`timestamp\`,
+      t.environment,
+      t.user_id
+    FROM trace_representatives t
+    LEFT JOIN trace_display_rows td
+      ON td.project_id = t.project_id AND td.trace_id = t.trace_id
+    LEFT JOIN trace_session_ids ts
+      ON ts.project_id = t.project_id AND ts.trace_id = t.trace_id
+    WHERE COALESCE(NULLIF(t.session_id, ''), ts.session_id) = {sessionId: String}
       AND t.project_id = {projectId: String}
-      AND t.parent_span_id = ''
-      AND t.is_deleted = 0
-    ORDER BY start_time ASC
+    ORDER BY t.start_time ASC
   `;
 
   const rows = await queryDoris<{
@@ -176,10 +245,6 @@ const getSessionsTableFromEventsGeneric = async <T>(
       (f.operator === ">=" || f.operator === ">"),
   ) as DorisDateTimeFilter | undefined;
 
-  const sessionIdFilter = sessionFilters.find(
-    (f) => f instanceof DorisStringOptionsFilter && f.field === "session_id",
-  ) as DorisStringOptionsFilter | undefined;
-
   // Build the base query with Doris SQL.
   let sqlSelect: string;
   switch (select) {
@@ -214,11 +279,29 @@ const getSessionsTableFromEventsGeneric = async <T>(
     : null;
 
   const query = `
+    WITH ${traceSessionIdsCte},
+    ${traceRepresentativesCte},
+    session_trace_roots AS (
+      SELECT
+        t.trace_id,
+        t.project_id,
+        t.start_time,
+        t.user_id,
+        t.tags,
+        t.environment,
+        t.bookmarked,
+        t.parent_span_id,
+        COALESCE(NULLIF(t.session_id, ''), ts.session_id) AS session_id
+      FROM trace_representatives t
+      LEFT JOIN trace_session_ids ts
+        ON ts.project_id = t.project_id AND ts.trace_id = t.trace_id
+      WHERE t.project_id = {projectId: String}
+    )
     SELECT ${sqlSelect}
-    FROM events_full t
+    FROM session_trace_roots t
     WHERE t.project_id = {projectId: String}
-      AND t.parent_span_id = ''
       AND t.session_id IS NOT NULL
+      AND t.session_id != ''
       ${traceTimestampFilterClause}
       ${sessionsFilterRes.query ? `AND ${sessionsFilterRes.query}` : ""}
     GROUP BY t.session_id

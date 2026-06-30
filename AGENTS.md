@@ -96,6 +96,26 @@ litefuse/
     `DORIS_USER`, and `DORIS_PASSWORD`.
   - JDBC/MySQL endpoint used for direct checks:
     `jdbc:mysql://dx-pipe-doris-fe-test.zhenguanyu.com:9030/`.
+- 测试库操作优先使用已配置的 TablePro MCP 连接；当 TablePro 工具可用时，不要默认改用临时本地数据库客户端：
+  - 先用 `mcp__tablepro.list_connections` 发现已保存连接，并按连接名选择目标连接。
+    如果当前还看不到 TablePro 工具，先用 `tool_search` 搜索
+    `tablepro saved connections list connection names UUID`。
+  - 如果 TablePro MCP 工具不可用、连接不可用、连接报错或权限不足，必须明确提醒用户当前无法按规范操作测试库，并等待用户修复 TablePro 连接或提供可用连接；不要绕过 TablePro 自行编写 Node/Python/Shell 脚本、临时数据库客户端或其他方式直接操作数据库。
+  - 查询前先确认连接状态；当 `mcp__tablepro.get_connection_status` 返回
+    `Not connected` 时，先调用 `mcp__tablepro.connect`。
+  - 普通 `SELECT`、`INSERT`、`UPDATE`、`DELETE` 使用
+    `mcp__tablepro.execute_query`。破坏性 DDL，例如 `DROP`、`TRUNCATE`
+    或 `ALTER ... DROP`，必须使用
+    `mcp__tablepro.confirm_destructive_operation`。
+  - 任何数据修改前，先执行小范围身份确认或计数查询，确认当前连接、数据库和预期数据量，避免误操作。
+  - 不能为了验证伪造测试数据。测试数据必须来自真实测试库、真实 ingestion/API 流程，或用户明确授权创建的真实测试记录；如果缺少可验证数据，应说明缺口并请求用户提供或授权生成。
+  - 已知测试库连接：
+    - `litefuse-doris`: `1DEFF15B-276F-4141-95FA-A34BF47C562F`
+      (`dx-pipe-doris-fe-test.zhenguanyu.com:9030`，数据库 `litefuse`)。
+    - `litefuse-pg`: `9AA89E86-7D46-4732-95AC-351833D65C57`
+      (`10.128.9.197:5432`，数据库 `postgres`)。
+    - `litefuse-redis`: `357A51E0-C53D-4751-BBBA-6B30C0E301EB`
+      (`10.128.9.197:6379`)。
 - Do not commit real passwords or access keys. Keep secrets in `.env` or the
   remote `/opt/litefuse-dev-infra/.env`.
 

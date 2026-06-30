@@ -1,0 +1,34 @@
+{"file": ".trellis/spec/shared/backend/otel-ingestion.md", "reason": "OTEL ingestion and UI-visible input output mapping contracts"}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Source to display validation guide"}
+{"file": "/Users/blank/note/ima/20260626/Claude_Codex_Hermes_CLI常用命令对比_20260626.md", "reason": "Authoritative local CLI command comparison for test cases"}
+{"file": "packages/shared/src/server/otel/CodexLogConverter.ts", "reason": "Implemented Codex native codex.tool_result log conversion to TOOL observations with real tool input/output; no hook fallback"}
+{"file": "web/src/__tests__/server/api/otel/codexLogConverter.servertest.ts", "reason": "Added focused regression for Codex tool_result input/output mapping"}
+{"file": ".trellis/tasks/06-27-local-cli-complete-trace-observability/validation.md", "reason": "Recorded post-fix CLI, Doris, and UI evidence for Codex tool observability"}
+{"file": "scripts/run-local-cli-observability-smoke.sh", "reason": "Extended repeatable real CLI smoke runner with ordinary/tool/error scenarios and current task reporting"}
+{"file": "scripts/verify-local-cli-observability-ui.mjs", "reason": "Added repeatable Litefuse UI verification for real CLI traces found in app-target Doris"}
+{"file": ".trellis/tasks/06-27-local-cli-complete-trace-observability/test-plan.md", "reason": "Documented repeatable smoke and UI verifier commands plus TablePro/app-target Doris caveat"}
+{"file": "packages/shared/src/server/otel/CodexLogConverter.ts", "reason": "Mapped Codex tool_result non-zero command exit output to ERROR status without hook fallback"}
+{"file": "web/src/__tests__/server/api/otel/codexLogConverter.servertest.ts", "reason": "Added regression for Codex tool_result success=true with Process exited with code 1"}
+{"file": ".trellis/tasks/06-27-local-cli-complete-trace-observability/validation.md", "reason": "Recorded full package lint blockers and targeted lint pass evidence for current Codex native OTEL changes"}
+{"file": "scripts/query-local-cli-observability-doris.mjs", "reason": "Excluded codex-app-server self-observation rows by default to prevent false positives in real CLI trace validation"}
+{"file": "scripts/verify-local-cli-observability-ui.mjs", "reason": "Excluded self-observations by default, avoided same-name node misclicks, and added JSON fallback for nested output UI checks"}
+{"file": ".trellis/tasks/06-27-local-cli-complete-trace-observability/test-plan.md", "reason": "Documented self-observation guardrails and UI verifier behavior"}
+{"file": ".trellis/tasks/06-27-local-cli-complete-trace-observability/validation.md", "reason": "Recorded ordinary smoke recheck and UI verification results after excluding self-observation rows"}
+{"file": ".trellis/tasks/06-27-local-cli-complete-trace-observability/validation.md", "reason": "Recorded Codex ordinary trace generation-node source check proving native OTEL has prompt input but no assistant output field"}
+{"file": "packages/shared/src/server/otel/CodexLogConverter.ts", "reason": "Added explicit codex.assistant_output OTEL log conversion for Codex ordinary assistant output fallback on native trace"}
+{"file": "scripts/codex-litefuse-output-backfill.mjs", "reason": "Replaced direct Doris output mutation with public OTEL logs ingestion using real Codex --output-last-message"}
+{"file": "scripts/run-local-cli-observability-smoke.sh", "reason": "Added opt-in --codex-output-fallback for ordinary Codex smoke while keeping native OTEL path as default"}
+{"file": "web/src/__tests__/server/api/otel/codexLogConverter.servertest.ts", "reason": "Added regression for codex.assistant_output fallback conversion and processor output mapping"}
+{"file": ".trellis/tasks/06-27-local-cli-complete-trace-observability/validation.md", "reason": "Recorded post-change Codex fallback and three-CLI ordinary UI validation evidence"}
+{"file": "scripts/query-local-cli-observability-doris.mjs", "reason": "Added level/status_message to repeatable Doris evidence so error/status checks are part of standard reports"}
+{"file": ".trellis/tasks/06-27-local-cli-complete-trace-observability/validation.md", "reason": "Recorded current tool-call and error UI evidence for Claude Code, Codex, and Hermes"}
+{"file": ".trellis/tasks/06-27-local-cli-complete-trace-observability/test-plan.md", "reason": "Documented error-status query guardrail and recommended UI nodes for tool/error scenarios"}
+{"file": "scripts/verify-local-cli-observability-ui.mjs", "reason": "Added session detail UI verification from real Doris rows plus Postgres trace_sessions checks"}
+{"file": ".trellis/tasks/06-27-local-cli-complete-trace-observability/test-plan.md", "reason": "Documented repeatable --page session verification command and session page node-name semantics"}
+{"file": ".trellis/tasks/06-27-local-cli-complete-trace-observability/validation.md", "reason": "Recorded three-tool session detail UI verification evidence for ordinary CLI runs"}
+{"file": "/Users/blank/Library/Application Support/TablePro/connections.json", "reason": "Repointed litefuse-doris saved connection host to active app Doris target 10.128.9.197 after backing up the file"}
+{"file": ".trellis/tasks/06-27-local-cli-complete-trace-observability/design.md", "reason": "Updated TablePro/app target evidence from stale mismatch to repaired saved connection"}
+{"file": ".trellis/tasks/06-27-local-cli-complete-trace-observability/test-plan.md", "reason": "Updated TablePro caveat to reflect repaired litefuse-doris saved connection"}
+{"file": ".trellis/tasks/06-27-local-cli-complete-trace-observability/validation.md", "reason": "Recorded TablePro Doris saved connection repair steps and MCP verification evidence"}
+{"file": "/Users/blank/Library/Application Support/TablePro/connections.json", "reason": "Temporarily changed litefuse-doris externalAccess to readWrite for authorized events_full cleanup, then restored readOnly"}
+{"file": ".trellis/tasks/06-27-local-cli-complete-trace-observability/validation.md", "reason": "Recorded authorized events_full cleanup for start_time_date <= 2026-06-26 with pre/post TablePro evidence"}

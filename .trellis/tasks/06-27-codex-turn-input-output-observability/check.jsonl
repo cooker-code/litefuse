@@ -1,0 +1,3 @@
+{"_example": "Fill with {\"file\": \"<path>\", \"reason\": \"<why>\"}. Put spec/research files only — no code paths. Run `python3 .trellis/scripts/get_context.py --mode packages` to list available specs. Delete this line once real entries are added."}
+{"file": ".trellis/spec/guides/cross-layer-thinking-guide.md", "reason": "Source to display validation guide"}
+{"file": ".trellis/tasks/06-26-claude-code-input-mapping/prd.md", "reason": "Existing Claude and Codex mapping task context"}

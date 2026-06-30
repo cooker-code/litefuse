@@ -1,0 +1,30 @@
+{
+  "id": "sessions-environment-display",
+  "name": "sessions-environment-display",
+  "title": "Fix Sessions environment display after metrics merge",
+  "description": "",
+  "status": "in_progress",
+  "dev_type": "bugfix",
+  "scope": "web Sessions table data merge",
+  "package": "web",
+  "priority": "P2",
+  "creator": "wangliangbj01",
+  "assignee": "wangliangbj01",
+  "createdAt": "2026-06-26",
+  "completedAt": null,
+  "branch": null,
+  "base_branch": "main",
+  "worktree_path": null,
+  "commit": null,
+  "pr_url": null,
+  "subtasks": [],
+  "children": [],
+  "parent": null,
+  "relatedFiles": [
+    "web/src/components/table/utils/joinTableCoreAndMetrics.ts",
+    "web/src/components/table/utils/joinTableCoreAndMetrics.clienttest.ts",
+    "web/src/components/table/use-cases/sessions.tsx"
+  ],
+  "notes": "Preserve core table identity fields such as environment when joining async metrics rows for Sessions.",
+  "meta": {}
+}

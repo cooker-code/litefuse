@@ -12,6 +12,7 @@ type OtelLogRecord = {
   timeUnixNano?: string | number | Record<string, number>;
   traceId?: unknown;
   spanId?: unknown;
+  body?: OtelAnyValue;
   attributes?: OtelKeyValue[];
 };
 
@@ -26,17 +27,23 @@ type OtelResourceLogs = {
   scopeLogs?: OtelScopeLogs[];
 };
 
-export type OtelLogsToCodexPromptSpansResult = {
+export type OtelLogsToPromptSpansResult = {
   resourceSpans: any[];
   converted: number;
 };
 
-export type OtelLogsToPromptSpansResult = OtelLogsToCodexPromptSpansResult;
-
-const CODEX_USER_PROMPT_EVENT_NAME = "codex.user_prompt";
 const CLAUDE_CODE_SERVICE_NAMES = new Set(["claude-code", "claude_code"]);
 const CLAUDE_CODE_USER_PROMPT_EVENT_NAME = "claude_code.user_prompt";
-const FALLBACK_SERVICE_NAME = "codex_logs";
+const CLAUDE_CODE_LLM_REQUEST_SPAN_NAME = "claude_code.llm_request";
+const CLAUDE_CODE_API_REQUEST_BODY_EVENT_NAMES = new Set([
+  "api_request_body",
+  "claude_code.api_request_body",
+]);
+const CLAUDE_CODE_API_RESPONSE_BODY_EVENT_NAMES = new Set([
+  "api_response_body",
+  "claude_code.api_response_body",
+]);
+const FALLBACK_SERVICE_NAME = "agent_logs";
 
 type PromptLogHandlerContext = {
   resourceAttributes: Record<string, unknown>;
@@ -58,6 +65,12 @@ type PromptLogHandler = {
       originalSpanId?: string;
     },
   ) => Array<[string, unknown]>;
+};
+
+type ConvertedLogSpan = {
+  scopeName: string;
+  fallbackServiceName: string;
+  span: any;
 };
 
 function convertAnyValueToPlainJavascript(value: OtelAnyValue): unknown {
@@ -233,36 +246,6 @@ function getServiceName(resourceAttributes: Record<string, unknown>): string {
 
 const promptLogHandlers: PromptLogHandler[] = [
   {
-    source: "codex",
-    spanName: CODEX_USER_PROMPT_EVENT_NAME,
-    scopeName: "codex-otel-logs",
-    fallbackServiceName: "codex_logs",
-    matches: ({ logAttributes }) =>
-      logAttributes["event.name"] === CODEX_USER_PROMPT_EVENT_NAME,
-    conversationId: ({ logAttributes }) =>
-      toStringValue(logAttributes["conversation.id"]),
-    modelName: ({ logAttributes }) => logAttributes.model ?? logAttributes.slug,
-    metadataAttributes: ({
-      logAttributes,
-      conversationId,
-      originalTraceId,
-      originalSpanId,
-    }) => [
-      ["langfuse.trace.metadata.codex_conversation_id", conversationId],
-      [
-        "langfuse.trace.metadata.codex_prompt_length",
-        logAttributes.prompt_length,
-      ],
-      ["langfuse.trace.metadata.codex_log_trace_id", originalTraceId],
-      ["langfuse.trace.metadata.codex_log_span_id", originalSpanId],
-      [
-        "langfuse.trace.metadata.codex_event_timestamp",
-        logAttributes["event.timestamp"],
-      ],
-      ["langfuse.trace.metadata.codex_originator", logAttributes.originator],
-    ],
-  },
-  {
     source: "claude_code",
     spanName: CLAUDE_CODE_USER_PROMPT_EVENT_NAME,
     scopeName: "claude-code-otel-logs",
@@ -312,7 +295,7 @@ function buildPromptSpan(params: {
   resourceAttributes: Record<string, unknown>;
   logRecord: OtelLogRecord;
   logAttributes: Record<string, unknown>;
-}): { span: any; handler: PromptLogHandler } | null {
+}): ConvertedLogSpan | null {
   const prompt = toStringValue(params.logAttributes.prompt);
   const context: PromptLogHandlerContext = {
     resourceAttributes: params.resourceAttributes,
@@ -376,7 +359,8 @@ function buildPromptSpan(params: {
   ].filter((attr): attr is OtelKeyValue => Boolean(attr));
 
   return {
-    handler,
+    scopeName: handler.scopeName,
+    fallbackServiceName: handler.fallbackServiceName,
     span: {
       traceId: shouldAttachToNativeTrace ? originalTraceId : ids.traceId,
       spanId: ids.spanId,
@@ -391,6 +375,143 @@ function buildPromptSpan(params: {
   };
 }
 
+function buildClaudeCodeApiBodySpan(params: {
+  projectId: string;
+  resourceAttributes: Record<string, unknown>;
+  logRecord: OtelLogRecord;
+  logAttributes: Record<string, unknown>;
+  apiBodyGroupKey: string;
+}): ConvertedLogSpan | null {
+  if (
+    !CLAUDE_CODE_SERVICE_NAMES.has(getServiceName(params.resourceAttributes))
+  ) {
+    return null;
+  }
+
+  const eventName = toStringValue(params.logAttributes["event.name"]);
+  const isRequest = eventName
+    ? CLAUDE_CODE_API_REQUEST_BODY_EVENT_NAMES.has(eventName)
+    : false;
+  const isResponse = eventName
+    ? CLAUDE_CODE_API_RESPONSE_BODY_EVENT_NAMES.has(eventName)
+    : false;
+
+  if (!isRequest && !isResponse) {
+    return null;
+  }
+
+  const body = toStringValue(
+    params.logAttributes.body ??
+      (params.logRecord.body
+        ? convertAnyValueToPlainJavascript(params.logRecord.body)
+        : undefined),
+  );
+  if (!body) {
+    return null;
+  }
+
+  const timestamp =
+    toUnixNano(params.logAttributes["event.timestamp"]) ??
+    toUnixNano(params.logRecord.timeUnixNano) ??
+    toUnixNano(params.logRecord.observedTimeUnixNano) ??
+    String(BigInt(Date.now()) * 1_000_000n);
+  const conversationId = toStringValue(
+    params.logAttributes["session.id"] ??
+      params.resourceAttributes["session.id"] ??
+      params.logAttributes["conversation.id"],
+  );
+  const originalTraceId =
+    parseOtelId(params.logRecord.traceId, 32) ??
+    toStringValue(params.logRecord.traceId);
+  const originalSpanId =
+    parseOtelId(params.logRecord.spanId, 16) ??
+    toStringValue(params.logRecord.spanId);
+  const ids = buildSyntheticIds({
+    projectId: params.projectId,
+    conversationId,
+    timestamp: originalTraceId ?? conversationId ?? timestamp,
+    prompt: `claude_code.api_body:${params.apiBodyGroupKey}`,
+  });
+  const traceId = originalTraceId ?? ids.traceId;
+  const spanId = ids.spanId;
+  const environment =
+    toStringValue(params.resourceAttributes["deployment.environment"]) ??
+    toStringValue(params.resourceAttributes.env) ??
+    "default";
+
+  const attributes = [
+    asOtelStringAttribute("langfuse.observation.type", "generation"),
+    isRequest
+      ? asOtelStringAttribute("langfuse.observation.input", body)
+      : asOtelStringAttribute("langfuse.observation.output", body),
+    asOtelStringAttribute("langfuse.environment", environment),
+    asOtelStringAttribute("session.id", conversationId),
+    asOtelStringAttribute(
+      "langfuse.observation.model.name",
+      params.logAttributes.model ??
+        params.logAttributes["model.name"] ??
+        params.logAttributes["gen_ai.request.model"],
+    ),
+    asOtelStringAttribute("event.name", eventName),
+    asOtelStringAttribute(
+      "langfuse.observation.metadata.agent_source",
+      "claude_code",
+    ),
+    asOtelStringAttribute(
+      "langfuse.observation.metadata.claude_code_log_event_name",
+      eventName,
+    ),
+    asOtelStringAttribute(
+      "langfuse.observation.metadata.claude_code_session_id",
+      conversationId,
+    ),
+    asOtelStringAttribute(
+      "langfuse.observation.metadata.claude_code_log_trace_id",
+      originalTraceId,
+    ),
+    asOtelStringAttribute(
+      "langfuse.observation.metadata.claude_code_log_span_id",
+      originalSpanId,
+    ),
+    asOtelStringAttribute(
+      "langfuse.observation.metadata.claude_code_event_timestamp",
+      params.logAttributes["event.timestamp"],
+    ),
+  ].filter((attr): attr is OtelKeyValue => Boolean(attr));
+
+  return {
+    scopeName: "claude-code-otel-logs",
+    fallbackServiceName: "claude-code",
+    span: {
+      traceId,
+      spanId,
+      ...(originalSpanId ? { parentSpanId: originalSpanId } : {}),
+      name: CLAUDE_CODE_LLM_REQUEST_SPAN_NAME,
+      kind: 1,
+      startTimeUnixNano: timestamp,
+      endTimeUnixNano: timestamp,
+      attributes,
+      status: { code: 1 },
+    },
+  };
+}
+
+function mergeConvertedSpanAttributes(
+  existing: ConvertedLogSpan,
+  incoming: ConvertedLogSpan,
+) {
+  const attributesByKey = new Map<string, OtelKeyValue>();
+  for (const attr of existing.span.attributes ?? []) {
+    attributesByKey.set(attr.key, attr);
+  }
+  for (const attr of incoming.span.attributes ?? []) {
+    attributesByKey.set(attr.key, attr);
+  }
+
+  existing.span.attributes = Array.from(attributesByKey.values());
+  existing.span.endTimeUnixNano = incoming.span.endTimeUnixNano;
+}
+
 export function convertOtelLogsToPromptSpans(params: {
   projectId: string;
   resourceLogs: OtelResourceLogs[];
@@ -402,36 +523,105 @@ export function convertOtelLogsToPromptSpans(params: {
     const resourceAttributes = attributesToRecord(
       resourceLog.resource?.attributes,
     );
-    const spans: any[] = [];
+    const spans: ConvertedLogSpan[] = [];
+    const claudeCodeApiBodySpansByNativeId = new Map<
+      string,
+      ConvertedLogSpan
+    >();
+    const pendingClaudeCodeApiBodyGroupByNativeId = new Map<string, string>();
 
     for (const scopeLog of resourceLog.scopeLogs ?? []) {
       for (const logRecord of scopeLog.logRecords ?? []) {
-        const convertedSpan = buildPromptSpan({
+        const logAttributes = attributesToRecord(logRecord.attributes);
+        const convertedPromptSpan = buildPromptSpan({
           projectId: params.projectId,
           resourceAttributes,
           logRecord,
-          logAttributes: attributesToRecord(logRecord.attributes),
+          logAttributes,
         });
-        if (convertedSpan) {
-          spans.push(convertedSpan);
+        if (convertedPromptSpan) {
+          spans.push(convertedPromptSpan);
+          converted += 1;
+          continue;
+        }
+
+        const eventName = toStringValue(logAttributes["event.name"]);
+        const isClaudeCodeApiRequestBody = eventName
+          ? CLAUDE_CODE_API_REQUEST_BODY_EVENT_NAMES.has(eventName)
+          : false;
+        const isClaudeCodeApiResponseBody = eventName
+          ? CLAUDE_CODE_API_RESPONSE_BODY_EVENT_NAMES.has(eventName)
+          : false;
+        const nativeTraceId =
+          parseOtelId(logRecord.traceId, 32) ??
+          toStringValue(logRecord.traceId);
+        const nativeSpanId =
+          parseOtelId(logRecord.spanId, 16) ?? toStringValue(logRecord.spanId);
+        const nativeKey = [nativeTraceId, nativeSpanId].join(":");
+        const eventSequence =
+          toStringValue(logAttributes["event.sequence"]) ??
+          toStringValue(logAttributes["event.timestamp"]) ??
+          toStringValue(logRecord.timeUnixNano) ??
+          toStringValue(logRecord.observedTimeUnixNano) ??
+          createHash("sha256")
+            .update(JSON.stringify(logAttributes))
+            .digest("hex")
+            .slice(0, 16);
+        let apiBodyGroupKey = `${nativeKey}:${eventSequence}`;
+        if (isClaudeCodeApiRequestBody) {
+          pendingClaudeCodeApiBodyGroupByNativeId.set(
+            nativeKey,
+            apiBodyGroupKey,
+          );
+        } else if (isClaudeCodeApiResponseBody) {
+          apiBodyGroupKey =
+            pendingClaudeCodeApiBodyGroupByNativeId.get(nativeKey) ??
+            apiBodyGroupKey;
+          pendingClaudeCodeApiBodyGroupByNativeId.delete(nativeKey);
+        }
+
+        const convertedApiBodySpan = buildClaudeCodeApiBodySpan({
+          projectId: params.projectId,
+          resourceAttributes,
+          logRecord,
+          logAttributes,
+          apiBodyGroupKey,
+        });
+        if (convertedApiBodySpan) {
+          const nativeKey = [
+            convertedApiBodySpan.span.traceId,
+            convertedApiBodySpan.span.spanId,
+          ].join(":");
+          const existing =
+            claudeCodeApiBodySpansByNativeId.get(nativeKey) ?? null;
+          if (existing) {
+            mergeConvertedSpanAttributes(existing, convertedApiBodySpan);
+          } else {
+            claudeCodeApiBodySpansByNativeId.set(
+              nativeKey,
+              convertedApiBodySpan,
+            );
+          }
           converted += 1;
         }
       }
     }
 
+    spans.push(...claudeCodeApiBodySpansByNativeId.values());
+
     if (spans.length > 0) {
       const spansByScopeName = new Map<string, any[]>();
-      for (const { handler, span } of spans) {
-        const scopedSpans = spansByScopeName.get(handler.scopeName) ?? [];
+      for (const { scopeName, span } of spans) {
+        const scopedSpans = spansByScopeName.get(scopeName) ?? [];
         scopedSpans.push(span);
-        spansByScopeName.set(handler.scopeName, scopedSpans);
+        spansByScopeName.set(scopeName, scopedSpans);
       }
 
       resourceSpans.push({
         resource: {
           attributes: buildResourceAttributes(
             resourceAttributes,
-            spans[0].handler.fallbackServiceName,
+            spans[0].fallbackServiceName,
           ),
         },
         scopeSpans: Array.from(spansByScopeName.entries()).map(
@@ -449,11 +639,4 @@ export function convertOtelLogsToPromptSpans(params: {
   }
 
   return { resourceSpans, converted };
-}
-
-export function convertOtelLogsToCodexPromptSpans(params: {
-  projectId: string;
-  resourceLogs: OtelResourceLogs[];
-}): OtelLogsToCodexPromptSpansResult {
-  return convertOtelLogsToPromptSpans(params);
 }

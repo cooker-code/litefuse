@@ -24,6 +24,12 @@ import {
 import { orderByToDorisSQL } from "../queries/doris-sql/orderby-factory";
 import { dorisSearchCondition } from "../queries/doris-sql/search";
 import { logger } from "../logger";
+import {
+  agentSemanticTracePredicateSql,
+  codexInternalTraceNameListSql,
+  traceRootPreferredOrderSql,
+  traceSemanticDisplayOrderSql,
+} from "../repositories/trace-representative-order";
 
 export type TracesTableReturnType = Pick<
   TraceRecordReadType,
@@ -257,24 +263,23 @@ async function getTracesTableGeneric(props: FetchTracesTableProps) {
         t.${dq("public")} as ${dq("public")}`;
       break;
     case "rows":
-      // `t` is `events_full` filtered to the root span (parent_span_id =
-      // ''). `t.name` is the *root span's own* name, e.g.
-      // "advanced-generation-…"; `t.trace_name` is the trace-level name
-      // denormalised onto every row by createEventRecord. The trace
-      // list UI must show the latter — fall back to `t.name` only when
-      // the SDK didn't set a trace name (legacy clients).
+      // `t` is a root-preferred representative row for the trace. `t.name`
+      // is the representative span's own name, while `t.trace_name` is the
+      // trace-level name denormalised onto every row by createEventRecord.
+      // The trace list UI must show the latter — fall back to `t.name` only
+      // when the SDK didn't set a trace name.
       sqlSelect = `
         t.trace_id as id,
         t.project_id as project_id,
         t.start_time as ${dq("timestamp")},
         t.tags as tags,
         t.bookmarked as bookmarked,
-        IF(t.trace_name <> '', t.trace_name, t.name) as name,
+        COALESCE(NULLIF(t.trace_name, ''), NULLIF(td.name, ''), t.name) as name,
         t.${dq("release")} as ${dq("release")},
         t.version as version,
         t.user_id as user_id,
         t.environment as environment,
-        t.session_id as session_id,
+        COALESCE(NULLIF(t.session_id, ''), ts.session_id) as session_id,
         t.${dq("public")} as ${dq("public")}`;
       break;
     case "identifiers":
@@ -342,6 +347,16 @@ async function getTracesTableGeneric(props: FetchTracesTableProps) {
       f.field === "start_time" && (f.operator === ">=" || f.operator === ">"),
   ) as DorisDateTimeFilter | undefined;
 
+  const usesTraceSessionJoin =
+    select === "rows" ||
+    tracesFilter.some(
+      (f) => f.table === "traces" && f.field === "session_id",
+    ) ||
+    tracesTableUiColumnDefinitionsForDoris.find(
+      (c) =>
+        c.uiTableName === orderBy?.column || c.uiTableId === orderBy?.column,
+    )?.select === "session_id";
+
   const requiresScoresJoin =
     tracesFilter.find((f) => f.table === "scores") !== undefined ||
     tracesTableUiColumnDefinitionsForDoris.find(
@@ -356,7 +371,17 @@ async function getTracesTableGeneric(props: FetchTracesTableProps) {
         c.uiTableName === orderBy?.column || c.uiTableId === orderBy?.column,
     )?.tableName === "observations";
 
-  const tracesFilterRes = tracesFilter.apply();
+  const rawTracesFilterRes = tracesFilter.apply();
+  const tracesFilterRes =
+    usesTraceSessionJoin && rawTracesFilterRes.query
+      ? {
+          ...rawTracesFilterRes,
+          query: rawTracesFilterRes.query.replaceAll(
+            "t.session_id",
+            "COALESCE(NULLIF(t.session_id, ''), ts.session_id)",
+          ),
+        }
+      : rawTracesFilterRes;
   const scoresFilterRes = scoresFilter.apply();
   const observationFilterRes = observationsFilter.apply();
 
@@ -385,7 +410,7 @@ async function getTracesTableGeneric(props: FetchTracesTableProps) {
       tableName: "traces",
     },
   ];
-  const dorisOrderBy = orderByToDorisSQL(
+  const rawDorisOrderBy = orderByToDorisSQL(
     [
       defaultOrder
         ? [
@@ -401,6 +426,13 @@ async function getTracesTableGeneric(props: FetchTracesTableProps) {
     ].flat(),
     orderByCols,
   );
+  const dorisOrderBy =
+    usesTraceSessionJoin && rawDorisOrderBy
+      ? rawDorisOrderBy.replaceAll(
+          "t.session_id",
+          "COALESCE(NULLIF(t.session_id, ''), ts.session_id)",
+        )
+      : rawDorisOrderBy;
 
   // Doris version of the complex query
   const observations_stats_cte =
@@ -544,7 +576,72 @@ async function getTracesTableGeneric(props: FetchTracesTableProps) {
       )`
       : "";
 
-  const withClause = [observations_stats_cte, scores_avg_cte]
+  const trace_session_ids_cte = usesTraceSessionJoin
+    ? `
+      trace_session_ids AS (
+        SELECT
+          trace_id,
+          project_id,
+          MAX_BY(IF(session_id IS NOT NULL AND session_id != '', session_id, NULL), event_ts) AS session_id
+        FROM events_full
+        WHERE project_id = {projectId: String}
+        ${timeStampFilter ? `AND start_time >= DATE_SUB({traceTimestamp: DateTime}, INTERVAL 2 DAY)` : ""}
+        GROUP BY trace_id, project_id
+      )`
+    : "";
+
+  const trace_representatives_cte = `
+      trace_representatives AS (
+        SELECT *
+        FROM (
+          SELECT
+            t.*,
+            ROW_NUMBER() OVER (
+            PARTITION BY t.trace_id, t.project_id
+            ORDER BY
+                ${traceRootPreferredOrderSql}
+            ) AS rn
+          FROM events_full t
+          WHERE t.project_id = {projectId: String}
+          AND t.is_deleted = 0
+          ${timeStampFilter ? `AND t.start_time_date >= DATE(DATE_SUB({traceTimestamp: DateTime}, INTERVAL 2 DAY))` : ""}
+        ) ranked
+        WHERE rn = 1
+      )`;
+
+  const trace_display_rows_cte = `
+      trace_display_rows AS (
+        SELECT
+          trace_id,
+          project_id,
+          name,
+          is_agent_semantic
+        FROM (
+          SELECT
+            t.trace_id,
+            t.project_id,
+            t.name,
+            CASE WHEN ${agentSemanticTracePredicateSql} THEN 1 ELSE 0 END AS is_agent_semantic,
+            ROW_NUMBER() OVER (
+              PARTITION BY t.trace_id, t.project_id
+              ORDER BY
+                ${traceSemanticDisplayOrderSql}
+            ) AS rn
+          FROM events_full t
+          WHERE t.project_id = {projectId: String}
+          AND t.is_deleted = 0
+          ${timeStampFilter ? `AND t.start_time_date >= DATE(DATE_SUB({traceTimestamp: DateTime}, INTERVAL 2 DAY))` : ""}
+        ) ranked
+        WHERE rn = 1
+      )`;
+
+  const withClause = [
+    trace_representatives_cte,
+    trace_display_rows_cte,
+    observations_stats_cte,
+    scores_avg_cte,
+    trace_session_ids_cte,
+  ]
     .filter(Boolean)
     .join(",\n");
 
@@ -559,11 +656,17 @@ async function getTracesTableGeneric(props: FetchTracesTableProps) {
   const query = `
       ${withClause ? `WITH ${withClause}` : ""}
       SELECT ${dorisHint} ${sqlSelect}
-      FROM events_full t
+      FROM trace_representatives t
+      LEFT JOIN trace_display_rows td on td.project_id = t.project_id and td.trace_id = t.trace_id
+      ${usesTraceSessionJoin ? `LEFT JOIN trace_session_ids ts on ts.project_id = t.project_id and ts.trace_id = t.trace_id` : ""}
       ${select === "metrics" || requiresObservationsJoin ? `LEFT JOIN observations_stats os on os.project_id = t.project_id and os.trace_id = t.trace_id` : ""}
       ${select === "metrics" || requiresScoresJoin ? `LEFT JOIN scores_avg s on s.project_id = t.project_id and s.trace_id = t.trace_id` : ""}
       WHERE t.project_id = {projectId: String}
-      AND t.parent_span_id = ''
+      AND NOT (
+        COALESCE(td.is_agent_semantic, 0) = 0
+        AND t.name IN (${codexInternalTraceNameListSql})
+        AND t.trace_name = ''
+      )
       ${timeStampFilter ? `AND t.start_time_date >= DATE(DATE_SUB({traceTimestamp: DateTime}, INTERVAL 2 DAY))` : ""}
       ${tracesFilterRes ? `AND ${tracesFilterRes.query}` : ""}
       ${search.query}
